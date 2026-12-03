@@ -280,6 +280,15 @@ model BillEnrichment {
   updatedAt  DateTime @updatedAt
 }
 
+// Raw roll-call XML from clerk.house.gov / senate.gov, served by /api/roll-call.
+// A published roll call never changes, so entries never expire — each URL is
+// fetched upstream once, no matter how many users open it.
+model RollCallXmlCache {
+  url       String   @id
+  xml       String
+  fetchedAt DateTime @default(now())
+}
+
 // FEC donor summaries are expensive to assemble (several upstream calls) and
 // change slowly — cache the built payload per member and refresh on TTL.
 model MemberDonorCache {

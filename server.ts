@@ -58,14 +58,32 @@ app.get('/api/roll-call', async (req, res) => {
 		return res.status(403).send('Host not allowed');
 	}
 
+	// A published roll call never changes: browsers may keep it, and we fetch each
+	// URL upstream once ever (DB cache), so traffic never multiplies upstream calls.
+	const sendXml = (xml: string, cache: 'hit' | 'miss') => {
+		res.setHeader('Content-Type', 'application/xml');
+		res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+		res.setHeader('X-Cache', cache);
+		res.send(xml);
+	};
+
 	try {
+		const cached = await prisma.rollCallXmlCache.findUnique({ where: { url: target } });
+		if (cached) return sendXml(cached.xml, 'hit');
+
 		const response = await fetch(target);
 		if (!response.ok) {
+			// Errors (incl. "not posted yet" 404s) are never cached.
 			return res.status(response.status).send(`Failed: ${response.statusText}`);
 		}
 		const xml = await response.text();
-		res.setHeader('Content-Type', 'application/xml');
-		res.send(xml);
+		// Only cache real vote XML — not an HTML error/maintenance page served with 200.
+		if (xml.trimStart().startsWith('<?xml') || /<(rollcall-vote|roll_call_vote)\b/.test(xml)) {
+			await prisma.rollCallXmlCache
+				.upsert({ where: { url: target }, create: { url: target, xml }, update: {} })
+				.catch((err) => console.error('roll-call cache write failed:', err)); // serving beats caching
+		}
+		sendXml(xml, 'miss');
 	} catch (error) {
 		console.error('Error fetching roll call:', error);
 		res.status(500).send('Internal Server Error');
