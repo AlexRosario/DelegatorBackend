@@ -108,6 +108,15 @@ model Bill {
   plainSummary      String?
   plainSummaryModel String?   // which model produced it (provenance)
   plainSummaryAt    DateTime? // when it was generated
+  // ^ LEGACY (free-text /translate output) — no longer read or written. Drop in a
+  //   later migration after confirming the columns are still empty.
+
+  // Structured AI summary for the card + "Plain English" (src/services/aiSummary.ts):
+  // { headline, whatItDoes, whoItAffects[], keyChanges[], model, generatedAt, textVersion }.
+  aiSummary            Json?
+  // govinfo text-version code the summary was built from ("ih", "rh", "enr"…).
+  // Scalar copy of aiSummary.textVersion so "missing" / "stale" are plain queries.
+  aiSummaryTextVersion String?
 
   status          String?   // coarse label (latestAction text)
   stage           String?   // where in the legislative process (derived from actions)

@@ -23,7 +23,9 @@
 		"wire:sync": "npm run build && node dist/src/workers/wireSync.js",
 		"wire:sync:dev": "ts-node src/workers/wireSync.ts",
 		"wire:ingest": "npm run build && node dist/src/workers/wireIngest.js",
-		"wire:ingest:dev": "ts-node src/workers/wireIngest.ts"
+		"wire:ingest:dev": "ts-node src/workers/wireIngest.ts",
+		"ai:backfill": "npm run build && node dist/src/workers/backfillAiSummaries.js",
+		"ai:backfill:dev": "ts-node src/workers/backfillAiSummaries.ts"
 	},
 	"keywords": [],
 	"author": "",

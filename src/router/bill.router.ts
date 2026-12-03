@@ -37,7 +37,7 @@ function serializeBill(row: BillWithSponsor) {
 		congress: row.congress,
 		title: row.title,
 		summary: row.summary ?? 'No Summary Available',
-		plainSummary: row.plainSummary ?? null, // cached Claude translation, if any
+		aiSummary: row.aiSummary ?? null, // structured AI summary (services/aiSummary.ts), null until generated
 		stage: row.stage ?? null,
 		introducedDate: row.introducedDate ?? null,
 		originChamber: row.originChamber ?? row.chamber ?? null,
@@ -203,6 +203,7 @@ async function assembleFromCongress(id: string) {
 		congress: Number(bill.congress),
 		title: bill.title,
 		summary: latestSummary?.text ?? 'No Summary Available',
+		aiSummary: null, // live congress.gov fallback: not in our DB, so never summarized
 		stage: null,
 		introducedDate: bill.introducedDate ?? null,
 		originChamber: bill.originChamber ?? null,

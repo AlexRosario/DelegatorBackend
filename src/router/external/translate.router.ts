@@ -1,142 +1,109 @@
 import { Request, Response, Router } from 'express';
-import Anthropic from '@anthropic-ai/sdk';
-import * as cheerio from 'cheerio';
 import prisma from '../../../prisma/prisma';
-
-const router = Router();
-
-const TRANSLATION_MODEL = 'claude-opus-4-8';
-
-// Construct lazily so a missing ANTHROPIC_API_KEY doesn't crash the whole server
-// at boot — only translation requests fail (with a clear error) until it's set.
-let _anthropic: Anthropic | null = null;
-function getAnthropic() {
-	if (!_anthropic) _anthropic = new Anthropic(); // reads ANTHROPIC_API_KEY from env
-	return _anthropic;
-}
-
-const SYSTEM_PROMPT =
-	'You are a legal expert. Simplify the U.S. bill the user gives you and explain it as if to a 12-year-old, ' +
-	'while preserving all the legal points and considerations. Use plain language and short paragraphs.';
+import { authenticate } from '../../utils/auth-utils';
+import { AiSummary, AiSummaryError, generateAiSummary } from '../../services/aiSummary';
 
 /**
- * Payment gate — STUB. Wire to Stripe later: verify a PaymentIntent for this
- * bill's translation before allowing the (billable) LLM call. Returns true for
- * now so the flow works end-to-end; flip the default to require payment once
- * Stripe is connected.
+ * "Plain English" for a bill = the same structured AI summary the bill card shows
+ * (Bill.aiSummary, filled mostly by the backfill worker). GET is a free cache read;
+ * POST generates one on demand for bills the backfill hasn't reached yet.
+ * Generation is free to users (we pay); login + a daily quota are the cost control.
  */
-async function verifyTranslationPayment(_req: Request, _billId: string): Promise<boolean> {
-	// TODO: confirm a successful charge for translating this bill.
+const router = Router();
+
+/** Max generations one user may trigger per UTC day. Cached reads don't count. */
+const DAILY_GENERATION_LIMIT = 10;
+
+// Per-user daily generation quota. In-process (like `inFlight` below): resets on
+// restart and assumes a single instance — move to the DB/redis if we scale out.
+const generationQuota = new Map<string, number>(); // key: `${userId}:${YYYY-MM-DD}`
+const today = () => new Date().toISOString().slice(0, 10);
+const quotaKey = (userId: number) => `${userId}:${today()}`;
+function claimQuota(userId: number): boolean {
+	const key = quotaKey(userId);
+	const used = generationQuota.get(key) ?? 0;
+	if (used >= DAILY_GENERATION_LIMIT) return false;
+	// Drop previous days' keys so the map can't grow unbounded.
+	if (used === 0) {
+		const suffix = `:${today()}`;
+		for (const k of generationQuota.keys()) if (!k.endsWith(suffix)) generationQuota.delete(k);
+	}
+	generationQuota.set(key, used + 1);
 	return true;
 }
-
-/** The text Claude translates: prefer the full bill text, fall back to the CRS summary. */
-async function getBillSourceText(bill: { textVersionUrl: string | null; summary: string | null; title: string }) {
-	if (bill.textVersionUrl) {
-		try {
-			const res = await fetch(bill.textVersionUrl);
-			if (res.ok) {
-				const $ = cheerio.load(await res.text());
-				const text = ($('pre').text() || $('.billTextContent').text() || $('body').text()).trim();
-				if (text) return text;
-			}
-		} catch {
-			/* fall through to the summary */
-		}
-	}
-	if (bill.summary) return cheerio.load(bill.summary).root().text().trim();
-	return bill.title;
+function refundQuota(userId: number) {
+	const key = quotaKey(userId);
+	const used = generationQuota.get(key) ?? 0;
+	if (used > 0) generationQuota.set(key, used - 1);
 }
 
-// Free: return the cached translation if this bill already has one.
-router.get('/:billId', async (req: Request, res: Response) => {
-	const bill = await prisma.bill.findUnique({
-		where: { id: req.params.billId },
-		select: { plainSummary: true, plainSummaryModel: true, plainSummaryAt: true },
-	});
-	if (!bill) return res.status(404).json({ error: 'Bill not found' });
+const asSummary = (v: unknown) => (v ?? null) as AiSummary | null;
 
-	return res.json({
-		cached: Boolean(bill.plainSummary),
-		translation: bill.plainSummary ?? null,
-		model: bill.plainSummaryModel ?? null,
-		generatedAt: bill.plainSummaryAt ?? null,
-	});
+// Free: return the cached AI summary if this bill already has one.
+router.get('/:billId', async (req: Request, res: Response) => {
+	const bill = await prisma.bill.findUnique({ where: { id: req.params.billId }, select: { aiSummary: true } });
+	if (!bill) return res.status(404).json({ error: 'Bill not found' });
+	const aiSummary = asSummary(bill.aiSummary);
+	return res.json({ cached: Boolean(aiSummary), aiSummary });
 });
 
 // Coalesces concurrent first-requests for the same bill onto ONE generation so we
-// never make duplicate LLM calls (or charges). In-process — fine for a single
-// server; a multi-instance deployment would want a DB/redis lock instead.
-const inFlight = new Map<string, Promise<string>>();
+// never make duplicate LLM calls. In-process — fine for a single server; a
+// multi-instance deployment would want a DB/redis lock instead.
+const inFlight = new Map<string, Promise<AiSummary>>();
 
-/** Payment gate + LLM call + cache write. Runs at most once per uncached bill. */
-async function generateAndStore(req: Request, billId: string, bill: { title: string; summary: string | null; textVersionUrl: string | null }) {
-	if (!(await verifyTranslationPayment(req, billId))) {
-		const err = new Error('Payment required to generate a translation') as Error & { status?: number };
-		err.status = 402;
-		throw err;
-	}
-
-	const sourceText = await getBillSourceText(bill);
-
-	// Stream server-side so a long bill can't hit a request timeout.
-	const stream = getAnthropic().messages.stream({
-		model: TRANSLATION_MODEL,
-		max_tokens: 16000,
-		thinking: { type: 'adaptive' },
-		system: SYSTEM_PROMPT,
-		messages: [{ role: 'user', content: sourceText }],
-	});
-	const message = await stream.finalMessage();
-	const translation = message.content
-		.filter((block): block is Anthropic.TextBlock => block.type === 'text')
-		.map((block) => block.text)
-		.join('\n');
-
-	// Cache on the bill so every future reader gets it free.
+/** LLM call + cache write. Runs at most once per uncached bill. */
+async function generateAndStore(bill: { id: string; textVersionUrl: string | null }) {
+	const { summary } = await generateAiSummary(bill);
 	await prisma.bill.update({
-		where: { id: billId },
-		data: { plainSummary: translation, plainSummaryModel: TRANSLATION_MODEL, plainSummaryAt: new Date() },
+		where: { id: bill.id },
+		data: { aiSummary: summary, aiSummaryTextVersion: summary.textVersion },
 	});
-	return translation;
+	return summary;
 }
 
-// Paid: generate the translation once, store it on the bill, and return it.
-// If it already exists (or is being generated), return that copy — no extra call.
-router.post('/:billId', async (req: Request, res: Response) => {
+// Generate the AI summary once, store it on the bill, and return it. If it already
+// exists (or is being generated), return that copy — no extra call. Login required;
+// each *generation* costs the caller one slot of their daily quota (cached reads and
+// joining an in-flight generation are free; failed generations are refunded).
+router.post('/:billId', authenticate, async (req: Request, res: Response) => {
+	const userId = req.user!.id;
 	const { billId } = req.params;
 
 	const bill = await prisma.bill.findUnique({
 		where: { id: billId },
-		select: { id: true, title: true, summary: true, textVersionUrl: true, plainSummary: true },
+		select: { id: true, textVersionUrl: true, aiSummary: true },
 	});
 	if (!bill) return res.status(404).json({ error: 'Bill not found' });
 
-	// Already translated → free, no LLM call.
-	if (bill.plainSummary) {
-		return res.json({ translation: bill.plainSummary, cached: true });
-	}
+	const existing = asSummary(bill.aiSummary);
+	if (existing) return res.json({ cached: true, aiSummary: existing });
 
 	// Claim the in-flight slot SYNCHRONOUSLY (no await between get and set) so two
-	// concurrent requests can't both become generators. The winner runs the
-	// payment gate + LLM call; losers await its result for free.
+	// concurrent requests can't both become generators. The winner runs the LLM
+	// call; losers await its result for free.
 	let generating = inFlight.get(billId);
 	const isGenerator = !generating;
 	if (isGenerator) {
-		generating = generateAndStore(req, billId, bill);
+		// Quota check + claim happen in the same tick as the inFlight claim (no await).
+		if (!claimQuota(userId)) {
+			return res.status(429).json({ error: `Daily limit of ${DAILY_GENERATION_LIMIT} new summaries reached` });
+		}
+		generating = generateAndStore(bill);
 		inFlight.set(billId, generating);
 		generating.finally(() => inFlight.delete(billId)).catch(() => {}); // clear on settle; swallow to avoid unhandled rejection
 	}
 
 	try {
-		const translation = await generating!;
-		return res.json({ translation, cached: !isGenerator });
+		const aiSummary = await generating!;
+		return res.json({ cached: !isGenerator, aiSummary });
 	} catch (error) {
-		if ((error as { status?: number })?.status === 402) {
-			return res.status(402).json({ error: 'Payment required to generate a translation' });
+		if (isGenerator) refundQuota(userId); // don't charge the user for a failed generation
+		if (error instanceof AiSummaryError && (error.status === 413 || error.status === 422)) {
+			return res.status(error.status).json({ error: error.message });
 		}
-		console.error('Translation failed:', error);
-		return res.status(500).json({ error: 'Translation failed' });
+		console.error('AI summary failed:', error);
+		return res.status(500).json({ error: 'Summary generation failed' });
 	}
 });
 
