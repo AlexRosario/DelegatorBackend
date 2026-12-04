@@ -291,42 +291,6 @@ billController.post('/bills/:id/comments', authenticate, validateRequest({ body:
 });
 
 /**
- * Constituent sentiment per member for one bill: among app users who have the
- * member in their delegation AND voted on this bill, how many voted Yes / No.
- * Aggregates only, and only for groups of at least MIN_GROUP_SIZE voters: a
- * smaller group returns { bioguideId, suppressed: true } with no counts at all,
- * since even the total narrows down who voted.
- *
- * GET /bills/:id/constituent-votes?members=V000081,S000148,G000555
- */
-billController.get('/bills/:id/constituent-votes', async (req, res) => {
-	const memberIds = String(req.query.members ?? '')
-		.split(',')
-		.map((id) => id.trim())
-		.filter(Boolean)
-		.slice(0, 10); // a user's delegation is 3; cap defensively
-	if (memberIds.length === 0) {
-		return res.status(400).json({ message: 'members query param required (comma-separated bioguideIds)' });
-	}
-
-	const results = await Promise.all(
-		memberIds.map(async (bioguideId) => {
-			const votes = await prisma.vote.findMany({
-				where: {
-					billId: req.params.id,
-					user: { members: { some: { id: bioguideId } } },
-				},
-				select: { vote: true },
-			});
-			const yes = votes.filter((v) => v.vote === 'Yes').length;
-			return gate({ bioguideId }, votes.length, { yes, no: votes.length - yes, total: votes.length });
-		})
-	);
-
-	return res.status(200).json({ billId: req.params.id, minGroupSize: MIN_GROUP_SIZE, results });
-});
-
-/**
  * How app users voted on this bill in the CALLER's state and congressional
  * district. Location comes only from the caller's stored, Census-derived
  * address, never from the query. Each group goes through the privacy gate

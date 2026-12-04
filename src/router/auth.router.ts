@@ -13,6 +13,10 @@ import { verifyTurnstile } from '../services/turnstile';
 import { rateLimit } from '../utils/rateLimit';
 const authController = Router();
 
+// Hash of a random throwaway password, same cost as real ones (encryptPassword),
+// used so login timing doesn't reveal whether a username exists.
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 11);
+
 // Per IP: 5 successful signups per hour; 20 failed logins per 15 minutes.
 const signupLimit = rateLimit({ max: 5, windowMs: 60 * 60_000, message: 'too_many_signups', counts: (s) => s === 201 });
 const loginLimit = rateLimit({ max: 20, windowMs: 15 * 60_000, message: 'too_many_logins', counts: (s) => s >= 400 && s < 500 });
@@ -126,11 +130,10 @@ authController.post('/auth/login', loginLimit, validateRequest(loginSchema), asy
 	const user = await prisma.user.findUnique({
 		where: { username },
 	});
-	if (!user) {
-		return res.status(404).json({ message: 'User not found ' });
-	}
-	const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
-	if (!isPasswordValid) {
+	// Same answer and roughly the same time whether or not the username exists:
+	// unknown users are compared against a dummy hash of the same cost.
+	const isPasswordValid = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+	if (!user || !isPasswordValid) {
 		return res.status(401).json({ message: 'Invalid credentials' });
 	}
 

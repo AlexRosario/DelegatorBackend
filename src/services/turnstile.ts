@@ -11,12 +11,18 @@ if (!SECRET) {
 
 export async function verifyTurnstile(token: string | undefined, remoteip: string | undefined): Promise<boolean> {
 	if (!SECRET) return true;
-	if (!token) return false;
+	if (!token) {
+		console.warn('[turnstile] no token in signup request (widget likely failed client-side)');
+		return false;
+	}
 	try {
 		const body = new URLSearchParams({ secret: SECRET, response: token });
 		if (remoteip) body.set('remoteip', remoteip);
 		const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body });
-		if (!res.ok) return false;
+		if (!res.ok) {
+			console.warn(`[turnstile] siteverify returned HTTP ${res.status}`);
+			return false;
+		}
 		const data = (await res.json()) as { success?: boolean; 'error-codes'?: string[] };
 		if (!data.success) console.warn('[turnstile] rejected:', data['error-codes']?.join(',') ?? 'unknown');
 		return data.success === true;
