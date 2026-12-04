@@ -25,8 +25,12 @@ export const registerSchema = {
 			attest: z.literal(true, {
 				error: 'You must attest that you reside at this address',
 			}),
-		})
-		.required(),
+			// Checked in the handler (not here) so the client gets stable error codes:
+			// missing/false → 400 age_required; bad captcha → 400 captcha_failed.
+			ageConfirmed: z.boolean().optional(),
+			turnstileToken: z.string().optional(),
+		}),
+	// (No outer .required(): it would turn the optional fields above into required ones.)
 };
 
 export const voteSchema = z.object({

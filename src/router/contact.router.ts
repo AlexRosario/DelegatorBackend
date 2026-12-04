@@ -3,6 +3,7 @@ import 'express-async-errors';
 import { z } from 'zod';
 import { validateRequest } from 'zod-express-middleware';
 import prisma from '../../prisma/prisma';
+import { gate, MIN_GROUP_SIZE } from '../services/privacy';
 import { authenticate } from '../utils/auth-utils';
 
 const contactController = Router();
@@ -58,16 +59,21 @@ contactController.post('/contact/messages', authenticate, validateRequest({ body
 	return res.status(201).json({ id: message.id, deliveryMethod: message.deliveryMethod, createdAt: message.createdAt });
 });
 
-/** Aggregate: how many constituents contacted each member about a bill (public counts only). */
+/**
+ * Aggregate: how many constituents contacted each member about a bill. Members
+ * Counts messages from email-verified users only. Members
+ * with fewer than MIN_GROUP_SIZE messages return { bioguideId, suppressed: true }.
+ */
 contactController.get('/bills/:id/contact-counts', async (req, res) => {
 	const counts = await prisma.contactMessage.groupBy({
 		by: ['bioguideId'],
-		where: { billId: req.params.id },
+		where: { billId: req.params.id, user: { emailVerified: true } }, // verified senders only
 		_count: { _all: true },
 	});
 	return res.json({
 		billId: req.params.id,
-		counts: counts.map((c) => ({ bioguideId: c.bioguideId, messages: c._count._all })),
+		minGroupSize: MIN_GROUP_SIZE,
+		counts: counts.map((c) => gate({ bioguideId: c.bioguideId }, c._count._all, { messages: c._count._all })),
 	});
 });
 

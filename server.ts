@@ -21,6 +21,10 @@ import fiveCallsRoutes from './src/router/external/fivecalls.router';
 import translateRoutes from './src/router/external/translate.router';
 
 const app = express();
+// Railway terminates TLS at one proxy hop and appends the client IP to
+// X-Forwarded-For; trusting exactly one hop makes req.ip the real client IP
+// (for rate limits and Turnstile) without trusting client-sent XFF entries.
+app.set('trust proxy', 1);
 
 // CLIENT_ORIGIN is the canonical frontend URL; its www. variant is accepted too
 // so www visitors aren't silently CORS-blocked.

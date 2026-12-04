@@ -7,6 +7,8 @@ import { authenticate, getDataFromToken, tokenFromRequest } from '../utils/auth-
 import type { JwtPayload } from 'jsonwebtoken';
 import { commentSchema } from '../zodSchema';
 import { getFullBill, getBillSummaries, getBillSubjects, getBillTextVersions, getBillActions } from '../services/congressGovClient';
+import { gate, MIN_GROUP_SIZE } from '../services/privacy';
+import { resolveState } from '../services/seatHistory';
 
 const billController = Router();
 
@@ -291,7 +293,9 @@ billController.post('/bills/:id/comments', authenticate, validateRequest({ body:
 /**
  * Constituent sentiment per member for one bill: among app users who have the
  * member in their delegation AND voted on this bill, how many voted Yes / No.
- * Aggregates only — individual votes are never exposed.
+ * Aggregates only, and only for groups of at least MIN_GROUP_SIZE voters: a
+ * smaller group returns { bioguideId, suppressed: true } with no counts at all,
+ * since even the total narrows down who voted.
  *
  * GET /bills/:id/constituent-votes?members=V000081,S000148,G000555
  */
@@ -315,11 +319,57 @@ billController.get('/bills/:id/constituent-votes', async (req, res) => {
 				select: { vote: true },
 			});
 			const yes = votes.filter((v) => v.vote === 'Yes').length;
-			return { bioguideId, yes, no: votes.length - yes, total: votes.length };
+			return gate({ bioguideId }, votes.length, { yes, no: votes.length - yes, total: votes.length });
 		})
 	);
 
-	return res.status(200).json({ billId: req.params.id, results });
+	return res.status(200).json({ billId: req.params.id, minGroupSize: MIN_GROUP_SIZE, results });
+});
+
+/**
+ * How app users voted on this bill in the CALLER's state and congressional
+ * district. Location comes only from the caller's stored, Census-derived
+ * address, never from the query. Each group goes through the privacy gate
+ * (fewer than MIN_GROUP_SIZE voters → { label, suppressed: true }).
+ *
+ * GET /bills/:id/constituent-votes/mine
+ * → { billId, minGroupSize, state: Group | null, district: Group | null }
+ *   state is null when the caller has no Census match; district is null when
+ *   unresolved, or for at-large seats / delegates
+ *   (Census 0 / 98), where the district would duplicate the state row.
+ */
+billController.get('/bills/:id/constituent-votes/mine', authenticate, async (req, res) => {
+	const billId = req.params.id;
+	const me = await prisma.user.findUnique({
+		where: { id: req.user!.id },
+		select: { derivedState: true, district: true },
+	});
+	if (!me) return res.status(404).json({ message: 'User not found' });
+
+	// Census-matched users only (product decision): typed state is unverified, so a
+	// caller without a derivedState gets no rows, and such users are never counted.
+	const state = resolveState(me.derivedState);
+
+	const tally = async (label: string, users: Prisma.UserWhereInput) => {
+		const rows = await prisma.vote.groupBy({ by: ['vote'], where: { billId, user: users }, _count: { _all: true } });
+		const total = rows.reduce((n, r) => n + r._count._all, 0);
+		const yes = rows.find((r) => r.vote === 'Yes')?._count._all ?? 0;
+		return gate({ label }, total, { yes, no: total - yes, total });
+	};
+
+	// 0 = at-large, 98 = non-voting delegate: the district would repeat the state row.
+	const hasDistrict = Boolean(state && me.district !== null && me.district !== 0 && me.district !== 98);
+
+	const [stateGroup, districtGroup] = await Promise.all([
+		// Match the stored Census string exactly, as every user's derivedState comes from the same resolver.
+		// Only email-verified users are counted; the caller sees their rows either way.
+		state ? tally(state.name, { emailVerified: true, derivedState: me.derivedState }) : null,
+		hasDistrict
+			? tally(`${state!.code}-${me.district}`, { emailVerified: true, derivedState: me.derivedState, district: me.district })
+			: null,
+	]);
+
+	return res.status(200).json({ billId, minGroupSize: MIN_GROUP_SIZE, state: stateGroup, district: districtGroup });
 });
 
 export { billController };

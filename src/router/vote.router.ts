@@ -15,10 +15,14 @@ declare global {
 		}
 	}
 }
+// Only the caller's own votes. Fail closed: Prisma drops `userId: undefined` from
+// the filter, which would return EVERY user's votes — so never query without an id.
 voteController.get('/votes', authenticate, async (req, res) => {
+	const userId = req.user?.id;
+	if (!userId) return res.status(401).json({ message: 'User not authenticated' });
 	try {
 		const votes = await prisma.vote.findMany({
-			where: { userId: req.user?.id },
+			where: { userId },
 		});
 
 		return res.status(200).json(votes);

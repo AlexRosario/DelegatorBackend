@@ -32,6 +32,7 @@ model User {
   emailVerified        Boolean   @default(false)
   emailVerifyToken     String?
   attestedAt           DateTime? // constituent self-attestation at registration
+  ageConfirmedAt       DateTime? // user confirmed they are 13+ (COPPA) at registration
 
   members      Member[] @relation("UserMembers") // CURRENT delegation only
   repTerms     UserRepTerm[]                    // full history, incl. past reps

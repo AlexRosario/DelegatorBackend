@@ -9,10 +9,25 @@ import { generateAccessToken, createUnsecuredInfo, SESSION_COOKIE_OPTIONS } from
 import prisma from '../../prisma/prisma';
 import { resolveDelegation } from '../services/districtResolver';
 import { sendVerificationEmail } from '../services/emailProvider';
+import { verifyTurnstile } from '../services/turnstile';
+import { rateLimit } from '../utils/rateLimit';
 const authController = Router();
 
-authController.post('/auth/register', validateRequest(registerSchema), async (req, res) => {
-	const { email, username, password, address } = req.body;
+// Per IP: 5 successful signups per hour; 20 failed logins per 15 minutes.
+const signupLimit = rateLimit({ max: 5, windowMs: 60 * 60_000, message: 'too_many_signups', counts: (s) => s === 201 });
+const loginLimit = rateLimit({ max: 20, windowMs: 15 * 60_000, message: 'too_many_logins', counts: (s) => s >= 400 && s < 500 });
+
+authController.post('/auth/register', signupLimit, validateRequest(registerSchema), async (req, res) => {
+	const { email, username, password, address, ageConfirmed, turnstileToken } = req.body;
+
+	// Age gate (COPPA: 13+). Before the captcha, since a Turnstile token is single-use.
+	if (ageConfirmed !== true) {
+		return res.status(400).json({ message: 'age_required' });
+	}
+	// Captcha before any DB lookup, so bots can't probe which emails/usernames exist.
+	if (!(await verifyTurnstile(turnstileToken, req.ip))) {
+		return res.status(400).json({ message: 'captcha_failed' });
+	}
 
 	const existing = await prisma.user.findUnique({ where: { email } });
 	if (existing) {
@@ -55,6 +70,7 @@ authController.post('/auth/register', validateRequest(registerSchema), async (re
 			delegationVerifiedAt: delegation ? new Date() : null,
 			verificationSource,
 			attestedAt: new Date(), // schema requires attest === true to reach here
+			ageConfirmedAt: new Date(), // ageConfirmed === true checked above
 			emailVerifyToken,
 			members: {
 				connect: memberIds.map((id: string) => ({ id })),
@@ -105,7 +121,7 @@ authController.get('/logout', async (_req, res) => {
 	res.status(200).json({ message: 'Logout successful' });
 });
 
-authController.post('/auth/login', validateRequest(loginSchema), async (req, res) => {
+authController.post('/auth/login', loginLimit, validateRequest(loginSchema), async (req, res) => {
 	const { username, password } = req.body;
 	const user = await prisma.user.findUnique({
 		where: { username },
