@@ -5,7 +5,7 @@ import { loginSchema, registerSchema } from '../zodSchema';
 import { encryptPassword } from '../utils/auth-utils';
 import { validateRequest } from 'zod-express-middleware';
 import bcrypt from 'bcrypt';
-import { generateAccessToken, createUnsecuredInfo, SESSION_COOKIE_OPTIONS } from '../utils/auth-utils';
+import { authenticate, generateAccessToken, createUnsecuredInfo, SESSION_COOKIE_OPTIONS } from '../utils/auth-utils';
 import prisma from '../../prisma/prisma';
 import { resolveDelegation } from '../services/districtResolver';
 import { sendVerificationEmail } from '../services/emailProvider';
@@ -119,9 +119,11 @@ authController.get('/auth/verify-email', async (req, res) => {
 	return res.send('Email verified — you can close this tab and return to Delegator.');
 });
 
+// The session rides in an httpOnly cookie — clearing it is the logout.
+const clearSession = (res: import('express').Response) => res.clearCookie('token', { httpOnly: true, sameSite: 'lax' });
+
 authController.get('/logout', async (_req, res) => {
-	// The session rides in an httpOnly cookie — clearing it here is the logout.
-	res.clearCookie('token', { httpOnly: true, sameSite: 'lax' });
+	clearSession(res);
 	res.status(200).json({ message: 'Logout successful' });
 });
 
@@ -144,6 +146,35 @@ authController.post('/auth/login', loginLimit, validateRequest(loginSchema), asy
 	// calls automatically, and page scripts can never read it (XSS containment).
 	res.cookie('token', token, SESSION_COOKIE_OPTIONS);
 	return res.status(200).json({ userInfo });
+});
+
+/**
+ * Permanently delete the caller's account and everything tied to it, in one
+ * transaction: votes, comments (deleted, not anonymized), contact messages, rep
+ * history, the delegation link, then the User row (which holds the email-verify
+ * token). Public totals are computed live, so they shrink immediately.
+ * Password-confirmed; a wrong password counts toward the failed-login limit.
+ */
+authController.delete('/account', loginLimit, authenticate, async (req, res) => {
+	const userId = req.user!.id;
+	const password = typeof req.body?.password === 'string' ? req.body.password : '';
+	const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
+	if (!user || !password || !(await bcrypt.compare(password, user.passwordHash))) {
+		return res.status(401).json({ message: 'invalid_password' });
+	}
+
+	await prisma.$transaction([
+		prisma.vote.deleteMany({ where: { userId } }),
+		prisma.billComment.deleteMany({ where: { userId } }),
+		prisma.contactMessage.deleteMany({ where: { userId } }),
+		prisma.userRepTerm.deleteMany({ where: { userId } }), // also cascades; explicit for clarity
+		prisma.user.update({ where: { id: userId }, data: { members: { set: [] } } }), // implicit m2m join rows
+		prisma.user.delete({ where: { id: userId } }),
+	]);
+	console.log(`[account] deleted user id=${userId}`); // id only: no username/email
+
+	clearSession(res);
+	return res.status(200).json({ deleted: true });
 });
 
 export { authController };
