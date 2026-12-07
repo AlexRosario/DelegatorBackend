@@ -42,11 +42,4 @@ async function verify(address: AddressFields | null, res: Response) {
  */
 router.post('/verify', async (req, res) => verify(readAddress(req.body), res));
 
-/**
- * DEPRECATED: same check via query string (the address ends up in platform
- * request logs). Kept only until the frontend that uses POST is deployed;
- * delete afterwards.
- */
-router.get('/verify', async (req, res) => verify(readAddress(req.query as Record<string, unknown>), res));
-
 export default router;
