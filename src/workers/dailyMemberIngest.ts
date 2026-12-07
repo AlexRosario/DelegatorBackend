@@ -1,6 +1,7 @@
 import 'dotenv/config'; // must load before importing the congress.gov client
 import { ingestMembersBatch } from '../ingestion/ingestMembersBatch';
 import { runIngestion } from '../ingestion/runIngestion';
+import { errSummary } from '../utils/safeError';
 
 /**
  * Daily current-member roster ingest from congress.gov. Full pull each run
@@ -21,7 +22,7 @@ if (require.main === module) {
 			process.exit(0);
 		})
 		.catch((err) => {
-			console.error('Daily member ingest failed', err);
+			console.error('Daily member ingest failed', errSummary(err));
 			process.exit(1);
 		});
 }

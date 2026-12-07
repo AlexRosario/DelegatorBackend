@@ -1,3 +1,5 @@
+import { errSummary } from '../utils/safeError';
+
 /**
  * Cloudflare Turnstile check for signups. With TURNSTILE_SECRET_KEY set, a valid
  * token is required. Without it the check is skipped (warned once at startup), so
@@ -27,7 +29,7 @@ export async function verifyTurnstile(token: string | undefined, remoteip: strin
 		if (!data.success) console.warn('[turnstile] rejected:', data['error-codes']?.join(',') ?? 'unknown');
 		return data.success === true;
 	} catch (err) {
-		console.error('[turnstile] siteverify unreachable:', err);
+		console.error('[turnstile] siteverify unreachable:', errSummary(err));
 		return false; // fail closed: a captcha we can't check is a captcha that didn't pass
 	}
 }

@@ -19,6 +19,7 @@ import prisma from './prisma/prisma';
 import locationRoutes from './src/router/location.router';
 import fiveCallsRoutes from './src/router/external/fivecalls.router';
 import translateRoutes from './src/router/external/translate.router';
+import { errSummary } from './src/utils/safeError';
 
 const app = express();
 // Railway terminates TLS at one proxy hop and appends the client IP to
@@ -85,11 +86,11 @@ app.get('/api/roll-call', async (req, res) => {
 		if (xml.trimStart().startsWith('<?xml') || /<(rollcall-vote|roll_call_vote)\b/.test(xml)) {
 			await prisma.rollCallXmlCache
 				.upsert({ where: { url: target }, create: { url: target, xml }, update: {} })
-				.catch((err) => console.error('roll-call cache write failed:', err)); // serving beats caching
+				.catch((err) => console.error('roll-call cache write failed:', errSummary(err))); // serving beats caching
 		}
 		sendXml(xml, 'miss');
 	} catch (error) {
-		console.error('Error fetching roll call:', error);
+		console.error('Error fetching roll call:', errSummary(error));
 		res.status(500).send('Internal Server Error');
 	}
 });
@@ -105,8 +106,9 @@ app.use(billController);
 app.use(contactController);
 app.use(wireController);
 app.use((err: Error, _req: any, res: any, _next: any) => {
-	console.error(err);
-	res.status(500).json({ message: 'Something went wrong', error: err.message });
+	console.error('Unhandled error:', errSummary(err));
+	// Never echo err.message to the client: Prisma messages include query arguments.
+	res.status(500).json({ message: 'Something went wrong' });
 });
 
 // Daily bill ingest at 08:00 America/New_York. The worker is also runnable
@@ -127,20 +129,20 @@ cron.schedule(
 			const billResult = await runDailyBillIngest();
 			console.log('[cron] daily bill ingest complete', billResult);
 		} catch (err) {
-			console.error('[cron] daily bill ingest failed', err);
+			console.error('[cron] daily bill ingest failed', errSummary(err));
 		}
 		try {
 			const memberResult = await runDailyMemberIngest();
 			console.log('[cron] daily member ingest complete', memberResult);
 		} catch (err) {
-			console.error('[cron] daily member ingest failed', err);
+			console.error('[cron] daily member ingest failed', errSummary(err));
 		}
 		// After the roster refresh: re-verify user→delegation mappings against it.
 		try {
 			const reconcileResult = await runDelegationReconcile();
 			console.log('[cron] delegation reconcile complete', reconcileResult);
 		} catch (err) {
-			console.error('[cron] delegation reconcile failed', err);
+			console.error('[cron] delegation reconcile failed', errSummary(err));
 		} finally {
 			ingestRunning = false;
 		}
@@ -161,7 +163,7 @@ cron.schedule('15 * * * *', async () => {
 	try {
 		console.log('[cron] wire ingest complete', await runWireIngest());
 	} catch (err) {
-		console.error('[cron] wire ingest failed', err);
+		console.error('[cron] wire ingest failed', errSummary(err));
 	} finally {
 		wireIngestRunning = false;
 	}
@@ -176,7 +178,7 @@ cron.schedule(
 		try {
 			console.log('[cron] wire source sync complete', await runWireSync());
 		} catch (err) {
-			console.error('[cron] wire source sync failed', err);
+			console.error('[cron] wire source sync failed', errSummary(err));
 		} finally {
 			wireSyncRunning = false;
 		}
@@ -194,7 +196,7 @@ void (async () => {
 		console.log('[wire] first sync', await runWireSync());
 		console.log('[wire] first ingest', await runWireIngest());
 	} catch (err) {
-		console.error('[wire] first-boot seed failed', err);
+		console.error('[wire] first-boot seed failed', errSummary(err));
 	} finally {
 		wireSyncRunning = wireIngestRunning = false;
 	}

@@ -32,7 +32,12 @@ async function send(to: string, subject: string, html: string): Promise<void> {
 		}),
 	});
 	if (!res.ok) {
-		throw new Error(`Email send failed (${res.status}): ${await res.text()}`);
+		// Resend's error body can echo the recipient address: keep only its error name.
+		const name = await res
+			.json()
+			.then((b: { name?: string }) => b?.name ?? 'unknown')
+			.catch(() => 'unparseable');
+		throw new Error(`Email send failed (${res.status} ${name})`);
 	}
 }
 

@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 import { NextFunction, Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
+import { errSummary } from './safeError';
 
 const prisma = new PrismaClient();
 
@@ -34,7 +35,7 @@ export const getDataFromToken = (token?: string) => {
 	try {
 		return jwt.verify(token, process.env.JWT_SECRET as string);
 	} catch (error) {
-		console.error('Token verification error:', error);
+		console.error('Token verification error:', errSummary(error));
 		return null;
 	}
 };

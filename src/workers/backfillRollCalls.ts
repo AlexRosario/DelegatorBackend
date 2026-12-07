@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { Prisma } from '@prisma/client';
 import prisma from '../../prisma/prisma';
 import { upsertRollCalls } from '../ingestion/upsertRollCalls';
+import { errSummary } from '../utils/safeError';
 
 /**
  * One-time backfill: extract RollCall rows from the actions JSON of bills
@@ -42,7 +43,7 @@ if (require.main === module) {
 			process.exit(0);
 		})
 		.catch((err) => {
-			console.error('[rollcall-backfill] failed', err);
+			console.error('[rollcall-backfill] failed', errSummary(err));
 			process.exit(1);
 		});
 }

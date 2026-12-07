@@ -4,6 +4,7 @@ import prisma from '../../prisma/prisma';
 import { authenticate } from '../utils/auth-utils';
 import { getDonorSummary } from '../services/donorService';
 import { COVERAGE_FROM_YEAR, getSeatHistory, resolveState, toCongressDistrict, type Seat } from '../services/seatHistory';
+import { errSummary } from '../utils/safeError';
 
 const repController = Router();
 
@@ -26,7 +27,7 @@ repController.get('/members/mine', authenticate, async (req, res) => {
 		}
 		res.json(userWithMembers.members);
 	} catch (error) {
-		console.error('Error fetching own members:', error);
+		console.error('Error fetching own members:', errSummary(error));
 		res.status(500).json({ message: 'Internal server error' });
 	}
 });
@@ -60,7 +61,7 @@ repController.get('/members/mine/past', authenticate, async (req, res) => {
 		}
 		res.json(past);
 	} catch (error) {
-		console.error('Error fetching past members:', error);
+		console.error('Error fetching past members:', errSummary(error));
 		res.status(500).json({ message: 'Internal server error' });
 	}
 });
@@ -104,7 +105,7 @@ repController.get('/members/mine/district-history', authenticate, async (req, re
 			terms: [...house, ...senate].sort((a, b) => b.endCongress - a.endCongress || b.startCongress - a.startCongress),
 		});
 	} catch (error) {
-		console.error('Error fetching district history:', error);
+		console.error('Error fetching district history:', errSummary(error));
 		return res.status(502).json({ message: 'Could not load seat history from congress.gov' });
 	}
 });
@@ -119,7 +120,7 @@ repController.get('/members/:bioguideId/donors', async (req, res) => {
 		}
 		return res.status(200).json(summary);
 	} catch (error) {
-		console.error('Error fetching donor summary:', error);
+		console.error('Error fetching donor summary:', errSummary(error));
 		const message = error instanceof Error ? error.message : '';
 		if (message.includes('FEC_API_KEY')) {
 			return res.status(503).json({ message: 'Donor data is not configured on this server' });
@@ -138,7 +139,7 @@ repController.get('/members/:bioguideId', async (req, res) => {
 		}
 		return res.status(200).json(rep);
 	} catch (error) {
-		console.error('Error fetching representative:', error);
+		console.error('Error fetching representative:', errSummary(error));
 		return res.status(500).json({ message: 'Internal server error' });
 	}
 });
@@ -153,7 +154,7 @@ repController.get('/members', async (req, res) => {
 		});
 		return res.status(200).json(reps);
 	} catch (error) {
-		console.error('Error fetching representatives:', error);
+		console.error('Error fetching representatives:', errSummary(error));
 		return res.status(500).json({ message: 'Internal server error' });
 	}
 });

@@ -3,6 +3,7 @@ import prisma from '../../prisma/prisma';
 import { resolveDelegation } from '../services/districtResolver';
 import { runIngestion } from '../ingestion/runIngestion';
 import { applyDelegationChange, planDelegationChange } from '../services/repTerms';
+import { errSummary } from '../utils/safeError';
 
 /** Re-verify user→delegation mappings that are stale (default 30 days). */
 const STALE_DAYS = 30;
@@ -110,7 +111,7 @@ if (require.main === module) {
 			process.exit(0);
 		})
 		.catch((err) => {
-			console.error('Delegation reconcile failed', err);
+			console.error('Delegation reconcile failed', errSummary(err));
 			process.exit(1);
 		});
 }

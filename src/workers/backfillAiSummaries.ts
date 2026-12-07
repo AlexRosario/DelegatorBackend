@@ -2,6 +2,7 @@ import 'dotenv/config';
 import prisma from '../../prisma/prisma';
 import { runIngestion } from '../ingestion/runIngestion';
 import { AiSummaryError, generateAiSummary, parseTextVersionUrl } from '../services/aiSummary';
+import { errSummary } from '../utils/safeError';
 
 /**
  * Fills Bill.aiSummary for bills that have text but no summary, or whose summary
@@ -106,7 +107,7 @@ if (require.main === module) {
 			process.exit(0);
 		})
 		.catch((err) => {
-			console.error('AI summary backfill failed', err);
+			console.error('AI summary backfill failed', errSummary(err));
 			process.exit(1);
 		});
 }

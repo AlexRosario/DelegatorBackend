@@ -1,4 +1,5 @@
 import prisma from '../../prisma/prisma';
+import { errSummary } from '../utils/safeError';
 
 /**
  * Constituent → district → delegation resolution.
@@ -62,7 +63,7 @@ export async function resolveDistrict(oneLineAddress: string): Promise<DistrictR
 
 		return { matchedAddress: match.matchedAddress, state, district, source: 'census' };
 	} catch (err) {
-		console.error('Census district resolution failed:', err);
+		console.error('Census district resolution failed:', errSummary(err));
 		return null;
 	}
 }

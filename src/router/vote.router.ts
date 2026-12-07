@@ -5,6 +5,7 @@ import { voteSchema, memberVoteSchema } from '../zodSchema';
 // Shared middleware reads the session from the httpOnly cookie (with a Bearer
 // fallback) — this router used to keep a header-only copy.
 import { authenticate } from '../utils/auth-utils';
+import { errSummary } from '../utils/safeError';
 
 const voteController = Router();
 
@@ -27,7 +28,7 @@ voteController.get('/votes', authenticate, async (req, res) => {
 
 		return res.status(200).json(votes);
 	} catch (error) {
-		console.error('Error fetching votes:', error);
+		console.error('Error fetching votes:', errSummary(error));
 		return res.status(500).json({ message: 'Internal server error' });
 	}
 });
@@ -55,7 +56,7 @@ voteController.post('/votes', authenticate, validateRequest({ body: voteSchema }
 
 		res.status(201).json(newVote);
 	} catch (error) {
-		console.error('Error posting vote:', error);
+		console.error('Error posting vote:', errSummary(error));
 		res.status(500).json({ message: 'Internal server error' });
 	}
 });
@@ -83,7 +84,7 @@ voteController.post('/member_votes', validateRequest({ body: memberVoteSchema })
 		});
 		res.status(201).json(newVote);
 	} catch (error) {
-		console.error('Error posting vote:', error);
+		console.error('Error posting vote:', errSummary(error));
 		res.status(500).json({ message: 'Internal server error' });
 	}
 });
@@ -97,7 +98,7 @@ voteController.get('/member_votes/:bioguideId', async (req, res) => {
 
 		res.status(200).json(memberVotes);
 	} catch (error) {
-		console.error('Error fetching member votes:', error);
+		console.error('Error fetching member votes:', errSummary(error));
 		res.status(500).json({ message: 'Internal server error' });
 	}
 });

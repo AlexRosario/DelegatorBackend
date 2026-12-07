@@ -1,6 +1,7 @@
 import 'dotenv/config'; // must load before importing the congress.gov client
 import { ingestBillsBatch } from '../ingestion/ingestBillsBatch';
 import { runIngestion } from '../ingestion/runIngestion';
+import { errSummary } from '../utils/safeError';
 
 const CURRENT_CONGRESS = Number(process.env.CURRENT_CONGRESS ?? 119);
 
@@ -37,7 +38,7 @@ if (require.main === module) {
 			process.exit(0);
 		})
 		.catch((err) => {
-			console.error('Daily bill ingest failed', err);
+			console.error('Daily bill ingest failed', errSummary(err));
 			process.exit(1);
 		});
 }

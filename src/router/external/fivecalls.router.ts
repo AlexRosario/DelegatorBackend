@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import fetch from 'node-fetch';
 import { Response } from 'express';
 import { authenticate } from '../../utils/auth-utils';
+import { errSummary } from '../../utils/safeError';
 
 dotenv.config();
 
@@ -21,7 +22,7 @@ async function fetchFiveCallsReps(location: string, res: Response) {
 		const data = await response.json();
 		res.json(data);
 	} catch (err) {
-		console.error('5Calls error:', err);
+		console.error('5Calls error:', errSummary(err));
 		res.status(500).json({ error: 'Failed to fetch reps' });
 	}
 }
@@ -34,9 +35,4 @@ router.get('/representatives/mine', authenticate, async (req, res) => {
 	return fetchFiveCallsReps(zipcode, res);
 });
 
-router.get('/representatives', async (req, res) => {
-	const location = req.query.location as string;
-	if (!location) return res.status(400).json({ error: 'Missing location' });
-	return fetchFiveCallsReps(location, res);
-});
 export default router;

@@ -9,6 +9,7 @@ import { commentSchema } from '../zodSchema';
 import { getFullBill, getBillSummaries, getBillSubjects, getBillTextVersions, getBillActions } from '../services/congressGovClient';
 import { gate, MIN_GROUP_SIZE } from '../services/privacy';
 import { resolveState } from '../services/seatHistory';
+import { errSummary } from '../utils/safeError';
 
 const billController = Router();
 
@@ -107,7 +108,7 @@ billController.get('/bills/facets', async (req, res) => {
 		}
 		return res.status(200).json({ total, rollCall, stages });
 	} catch (error) {
-		console.error('Error fetching bill facets:', error);
+		console.error('Error fetching bill facets:', errSummary(error));
 		return res.status(500).json({ message: 'Internal server error' });
 	}
 });
@@ -169,7 +170,7 @@ billController.get('/bills', async (req, res) => {
 
 		return res.status(200).json({ total, limit: take, offset: skip, bills: bills.map(serializeBill) });
 	} catch (error) {
-		console.error('Error fetching bills:', error);
+		console.error('Error fetching bills:', errSummary(error));
 		return res.status(500).json({ message: 'Internal server error' });
 	}
 });
@@ -238,7 +239,7 @@ billController.get('/bills/:id', async (req, res) => {
 		}
 		return res.status(200).json(assembled);
 	} catch (error) {
-		console.error('Error fetching bill:', error);
+		console.error('Error fetching bill:', errSummary(error));
 		return res.status(500).json({ message: 'Internal server error' });
 	}
 });

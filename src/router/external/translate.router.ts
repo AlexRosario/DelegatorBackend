@@ -2,6 +2,7 @@ import { Request, Response, Router } from 'express';
 import prisma from '../../../prisma/prisma';
 import { authenticate } from '../../utils/auth-utils';
 import { AiSummary, AiSummaryError, generateAiSummary } from '../../services/aiSummary';
+import { errSummary } from '../../utils/safeError';
 
 /**
  * "Plain English" for a bill = the same structured AI summary the bill card shows
@@ -102,7 +103,7 @@ router.post('/:billId', authenticate, async (req: Request, res: Response) => {
 		if (error instanceof AiSummaryError && (error.status === 413 || error.status === 422)) {
 			return res.status(error.status).json({ error: error.message });
 		}
-		console.error('AI summary failed:', error);
+		console.error('AI summary failed:', errSummary(error));
 		return res.status(500).json({ error: 'Summary generation failed' });
 	}
 });

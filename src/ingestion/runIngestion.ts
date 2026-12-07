@@ -1,4 +1,5 @@
 import prisma from '../../prisma/prisma';
+import { errSummary } from '../utils/safeError';
 
 /**
  * Wraps an ingestion job in an IngestionRun row: opens it "running", runs `fn`,
@@ -26,7 +27,7 @@ export async function runIngestion<T extends { message: string }>(
 	} catch (err) {
 		await prisma.ingestionRun.update({
 			where: { id: run.id },
-			data: { status: 'failed', endedAt: new Date(), message: (err as Error).message },
+			data: { status: 'failed', endedAt: new Date(), message: errSummary(err) }, // raw Prisma messages can carry user rows (reconcile)
 		});
 		throw err;
 	}

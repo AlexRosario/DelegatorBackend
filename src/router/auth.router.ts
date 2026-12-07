@@ -11,6 +11,7 @@ import { resolveDelegation } from '../services/districtResolver';
 import { sendVerificationEmail } from '../services/emailProvider';
 import { verifyTurnstile } from '../services/turnstile';
 import { rateLimit } from '../utils/rateLimit';
+import { errSummary } from '../utils/safeError';
 const authController = Router();
 
 // Hash of a random throwaway password, same cost as real ones (encryptPassword),
@@ -54,9 +55,6 @@ authController.post('/auth/register', signupLimit, validateRequest(registerSchem
 	const delegation = await resolveDelegation(address);
 	const memberIds = delegation?.memberIds ?? [];
 	const verificationSource = delegation && memberIds.length > 0 ? 'census+roster' : 'unresolved';
-	if (verificationSource === 'unresolved') {
-		console.warn(`[register] Census resolution failed for ${username}; delegation deferred to reconcile`);
-	}
 
 	const emailVerifyToken = crypto.randomBytes(32).toString('hex');
 
@@ -88,10 +86,13 @@ authController.post('/auth/register', signupLimit, validateRequest(registerSchem
 	if (!newUser) {
 		return res.status(500).json({ message: 'User creation failed' });
 	}
+	if (verificationSource === 'unresolved') {
+		console.warn(`[register] Census resolution failed for user id=${newUser.id}; delegation deferred to reconcile`);
+	}
 
 	// Fire-and-forget: a failed email must not fail the signup.
 	sendVerificationEmail(email, emailVerifyToken).catch((err) =>
-		console.error('Verification email failed:', err)
+		console.error('Verification email failed:', errSummary(err))
 	);
 
 	return res.status(201).json({

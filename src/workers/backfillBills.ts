@@ -1,5 +1,6 @@
 import 'dotenv/config'; // must load before importing the congress.gov client
 import { ingestBillsBatch } from '../ingestion/ingestBillsBatch';
+import { errSummary } from '../utils/safeError';
 
 async function run() {
 	for (const congress of [116, 117, 118]) {
@@ -10,6 +11,6 @@ async function run() {
 }
 
 run().catch((err) => {
-	console.error('Backfill failed', err);
+	console.error('Backfill failed', errSummary(err));
 	process.exit(1);
 });
