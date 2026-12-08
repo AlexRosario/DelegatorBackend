@@ -10,6 +10,7 @@ import { getFullBill, getBillSummaries, getBillSubjects, getBillTextVersions, ge
 import { gate, MIN_GROUP_SIZE } from '../services/privacy';
 import { resolveState } from '../services/seatHistory';
 import { errSummary } from '../utils/safeError';
+import { failedOverrideIds } from '../services/vetoes';
 
 const billController = Router();
 
@@ -67,6 +68,8 @@ function serializeBill(row: BillWithSponsor) {
  * daily ingest), pre-assembled so there's no per-bill congress.gov fan-out.
  *
  * GET /bills?congress=119&billType=hr&policyArea=Energy&q=energy&limit=20&offset=0
+ *   &sort=introduced (default; newest introduced first) | updated (latest action first)
+ *   &pending=true (leave out finished bills; ignored when stage= is given)
  */
 // The stage vocabulary deriveStage (ingestion/normalizeBill) can produce —
 // requests naming anything else are ignored rather than erroring.
@@ -81,6 +84,36 @@ const BILL_STAGES = new Set([
 	'Failed',
 	'Vetoed',
 ]);
+
+/**
+ * pending=true ("still in play"): leaves out bills that are done.
+ *  - Became Law, Failed.
+ *  - Simple resolutions (hres/sres) once agreed to: they only need their own
+ *    chamber, so agreeing to is final.
+ *  - Concurrent resolutions (hconres/sconres) once agreed to by BOTH chambers (no
+ *    President); agreed to in one chamber they still need the other, so they stay.
+ * Vetoed and To President stay (an override or signature is still ahead), except
+ * vetoes whose override already failed (same rule as What's Moving; services/vetoes).
+ * stage null counts as pending.
+ */
+async function pendingWhere(): Promise<Prisma.BillWhereInput> {
+	const deadVetoes = await failedOverrideIds();
+	return { AND: [STILL_IN_PLAY, ...(deadVetoes.length ? [{ id: { notIn: deadVetoes } }] : [])] };
+}
+const STILL_IN_PLAY: Prisma.BillWhereInput = {
+	OR: [
+		{ stage: null },
+		{
+			NOT: {
+				OR: [
+					{ stage: { in: ['Became Law', 'Failed'] } },
+					{ billType: { in: ['hres', 'sres'] }, stage: { in: ['Passed House', 'Passed Senate', 'Passed Both Chambers'] } },
+					{ billType: { in: ['hconres', 'sconres'] }, stage: 'Passed Both Chambers' },
+				],
+			},
+		},
+	],
+};
 
 /** Facet counts for the filter menu: server truth about which facets are
  *  non-empty and how big, so the client never gates options on loaded pages.
@@ -97,8 +130,9 @@ billController.get('/bills/facets', async (req, res) => {
 			: null;
 		const where: Prisma.BillWhereInput = { congress, ...NOT_RESERVED };
 		if (caller) where.userVotes = { none: { userId: caller.id } };
-		const [total, rollCall, stageGroups] = await Promise.all([
+		const [total, pendingTotal, rollCall, stageGroups] = await Promise.all([
 			prisma.bill.count({ where }),
+			prisma.bill.count({ where: { AND: [where, await pendingWhere()] } }),
 			prisma.bill.count({ where: { ...where, rollCalls: { some: {} } } }),
 			prisma.bill.groupBy({ by: ['stage'], where, _count: { _all: true } }),
 		]);
@@ -106,7 +140,7 @@ billController.get('/bills/facets', async (req, res) => {
 		for (const group of stageGroups) {
 			if (group.stage) stages[group.stage] = group._count._all;
 		}
-		return res.status(200).json({ total, rollCall, stages });
+		return res.status(200).json({ total, pendingTotal, rollCall, stages });
 	} catch (error) {
 		console.error('Error fetching bill facets:', errSummary(error));
 		return res.status(500).json({ message: 'Internal server error' });
@@ -132,6 +166,7 @@ billController.get('/bills', async (req, res) => {
 		.split(',')
 		.filter((s) => BILL_STAGES.has(s));
 	if (stages.length > 0) where.stage = { in: stages };
+	else if (req.query.pending === 'true') where.AND = [await pendingWhere()];
 	if (req.query.hasRollCall === 'true') where.rollCalls = { some: {} };
 
 	// Legacy aliases (pre-facet frontend) — keep one deploy cycle, then remove.
@@ -157,10 +192,13 @@ billController.get('/bills', async (req, res) => {
 		const [bills, total] = await Promise.all([
 			prisma.bill.findMany({
 				where,
-				// id tiebreaker: many bills share a latestActionDate, and Postgres gives
-				// no stable order among ties — without it, offset pages overlap and the
-				// client's dedup starves the infinite scroll.
-				orderBy: [{ latestActionDate: 'desc' }, { id: 'asc' }],
+				// id tiebreaker: many bills share a date, and Postgres gives no stable
+				// order among ties — without it, offset pages overlap and the client's
+				// dedup starves the infinite scroll.
+				orderBy:
+					req.query.sort === 'updated'
+						? [{ latestActionDate: 'desc' }, { id: 'asc' }]
+						: [{ introducedDate: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }],
 				take,
 				skip,
 				include: BILL_INCLUDE,

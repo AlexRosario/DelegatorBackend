@@ -9,17 +9,23 @@ import { repController } from './src/router/rep.router';
 import { billController } from './src/router/bill.router';
 import { contactController } from './src/router/contact.router';
 import { wireController } from './src/router/wire.router';
+import { logController } from './src/router/log.router';
 import { runDailyBillIngest } from './src/workers/dailyBillIngest';
 import { runDailyMemberIngest } from './src/workers/dailyMemberIngest';
 import { runDelegationReconcile } from './src/workers/reconcileDelegations';
 import { runWireSync } from './src/workers/wireSync';
 import { runWireIngest } from './src/workers/wireIngest';
+import { syncRollCallVotes } from './src/workers/syncRollCallVotes';
+import { prefsController } from './src/router/prefs.router';
+import { backfillBillEvents } from './src/workers/backfillBillEvents';
+import { congressStart } from './src/services/congress';
 import prisma from './prisma/prisma';
 
 import locationRoutes from './src/router/location.router';
 import fiveCallsRoutes from './src/router/external/fivecalls.router';
 import translateRoutes from './src/router/external/translate.router';
 import { errSummary } from './src/utils/safeError';
+import { getRollCallXml, isAllowedRollCallUrl } from './src/services/rollCallXml';
 
 const app = express();
 // Railway terminates TLS at one proxy hop and appends the client IP to
@@ -51,44 +57,24 @@ app.get('/api/roll-call', async (req, res) => {
 	const target = req.query.url as string;
 	if (!target) return res.status(400).send('Missing url');
 
-	let parsed: URL;
 	try {
-		parsed = new URL(target);
+		new URL(target);
 	} catch {
 		return res.status(400).send('Invalid url');
 	}
-
-	const ALLOWED_HOSTS = ['clerk.house.gov', 'www.senate.gov', 'senate.gov'];
-	if (!ALLOWED_HOSTS.includes(parsed.hostname)) {
+	if (!isAllowedRollCallUrl(target)) {
 		return res.status(403).send('Host not allowed');
 	}
 
 	// A published roll call never changes: browsers may keep it, and we fetch each
 	// URL upstream once ever (DB cache), so traffic never multiplies upstream calls.
-	const sendXml = (xml: string, cache: 'hit' | 'miss') => {
+	try {
+		const result = await getRollCallXml(target);
+		if (!result.ok) return res.status(result.status).send(`Failed: ${result.statusText}`);
 		res.setHeader('Content-Type', 'application/xml');
 		res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-		res.setHeader('X-Cache', cache);
-		res.send(xml);
-	};
-
-	try {
-		const cached = await prisma.rollCallXmlCache.findUnique({ where: { url: target } });
-		if (cached) return sendXml(cached.xml, 'hit');
-
-		const response = await fetch(target);
-		if (!response.ok) {
-			// Errors (incl. "not posted yet" 404s) are never cached.
-			return res.status(response.status).send(`Failed: ${response.statusText}`);
-		}
-		const xml = await response.text();
-		// Only cache real vote XML — not an HTML error/maintenance page served with 200.
-		if (xml.trimStart().startsWith('<?xml') || /<(rollcall-vote|roll_call_vote)\b/.test(xml)) {
-			await prisma.rollCallXmlCache
-				.upsert({ where: { url: target }, create: { url: target, xml }, update: {} })
-				.catch((err) => console.error('roll-call cache write failed:', errSummary(err))); // serving beats caching
-		}
-		sendXml(xml, 'miss');
+		res.setHeader('X-Cache', result.cache);
+		res.send(result.xml);
 	} catch (error) {
 		console.error('Error fetching roll call:', errSummary(error));
 		res.status(500).send('Internal Server Error');
@@ -105,6 +91,8 @@ app.use(repController);
 app.use(billController);
 app.use(contactController);
 app.use(wireController);
+app.use(logController);
+app.use(prefsController);
 app.use((err: Error, _req: any, res: any, _next: any) => {
 	console.error('Unhandled error:', errSummary(err));
 	// Never echo err.message to the client: Prisma messages include query arguments.
@@ -136,6 +124,12 @@ cron.schedule(
 			console.log('[cron] daily member ingest complete', memberResult);
 		} catch (err) {
 			console.error('[cron] daily member ingest failed', errSummary(err));
+		}
+		// How each member voted on recent roll calls (feeds "your rep voted" on /log).
+		try {
+			console.log('[cron] roll-call vote sync complete', await syncRollCallVotes());
+		} catch (err) {
+			console.error('[cron] roll-call vote sync failed', errSummary(err));
 		}
 		// After the roster refresh: re-verify user→delegation mappings against it.
 		try {
@@ -199,6 +193,23 @@ void (async () => {
 		console.error('[wire] first-boot seed failed', errSummary(err));
 	} finally {
 		wireSyncRunning = wireIngestRunning = false;
+	}
+})();
+
+// First boot after the bill_events migration: What's Moving reads BillEvent, which
+// the daily ingest only fills going forward — backfill the whole current Congress
+// now in the background (its "cleared committee" tier needs every past report;
+// also fills recent RollCallVote). Every write is skipDuplicates, so a concurrent
+// cron run or a second boot before this finishes is harmless.
+void (async () => {
+	try {
+		if ((await prisma.billEvent.count()) > 0) return;
+		const days = Math.ceil((Date.now() - congressStart().getTime()) / 864e5) + 1;
+		console.log(`[log] no bill events yet — backfilling this Congress (${days} days)`);
+		const r = await backfillBillEvents({ days, dryRun: false });
+		console.log('[log] first-boot backfill', r.message);
+	} catch (err) {
+		console.error('[log] first-boot backfill failed', errSummary(err));
 	}
 })();
 

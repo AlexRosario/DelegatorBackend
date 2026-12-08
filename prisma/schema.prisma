@@ -15,9 +15,9 @@ datasource db {
 // Users
 // ==========================
 model User {
-  id           Int      @id @default(autoincrement())
-  username     String   @unique
-  email        String   @unique
+  id           Int    @id @default(autoincrement())
+  username     String @unique
+  email        String @unique
   passwordHash String
   street       String
   city         String
@@ -25,20 +25,22 @@ model User {
   zipcode      String
 
   // Constituent verification (CWC-grade delegation mapping).
-  district             Int?      // congressional district DERIVED from the address (not user-typed)
-  derivedState         String?   // full state name from the Census match
+  district             Int? // congressional district DERIVED from the address (not user-typed)
+  derivedState         String? // full state name from the Census match
   delegationVerifiedAt DateTime? // when the district→members mapping was last verified
-  verificationSource   String?   // e.g. "census+roster", "client-fivecalls-fallback"
+  verificationSource   String? // e.g. "census+roster", "client-fivecalls-fallback"
   emailVerified        Boolean   @default(false)
   emailVerifyToken     String?
   attestedAt           DateTime? // constituent self-attestation at registration
   ageConfirmedAt       DateTime? // user confirmed they are 13+ (COPPA) at registration
 
-  members      Member[] @relation("UserMembers") // CURRENT delegation only
-  repTerms     UserRepTerm[]                    // full history, incl. past reps
-  votes        Vote[]
-  comments     BillComment[]
+  members         Member[]         @relation("UserMembers") // CURRENT delegation only
+  repTerms        UserRepTerm[] // full history, incl. past reps
+  votes           Vote[]
+  comments        BillComment[]
   contactMessages ContactMessage[]
+  topics          UserTopic[]
+  follows         BillFollow[]
 }
 
 //
@@ -46,49 +48,49 @@ model User {
 // Members (legislators)
 // ==========================
 model Member {
-  id           String        @id // bioguideId
-  name         String
-  firstName    String?
-  lastName     String?
-  party        String
-  phone        String
-  photoURL     String
-  state        String
-  url          String
-  district     Int?
+  id        String  @id // bioguideId
+  name      String
+  firstName String?
+  lastName  String?
+  party     String
+  phone     String
+  photoURL  String
+  state     String
+  url       String
+  district  Int?
 
-  chamber       String?  // House | Senate
-  officeAddress String?  // DC office (from congress.gov)
-  currentMember Boolean  @default(false) // roster member vs. historical bill sponsor
+  chamber       String? // House | Senate
+  officeAddress String? // DC office (from congress.gov)
+  currentMember Boolean @default(false) // roster member vs. historical bill sponsor
 
   // Per-user / 5Calls context — optional, never written by the roster ingest.
-  area         String?
-  reason       String?
+  area   String?
+  reason String?
 
-  source        String?  // "fivecalls" | "congressgov" | "merged"
-  updatedAt     DateTime @updatedAt
-  createdAt     DateTime @default(now())
+  source    String? // "fivecalls" | "congressgov" | "merged"
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
 
-  fieldOffices FieldOffice[]
-  users        User[]        @relation("UserMembers")
-  memberVotes  MemberVote[]
-  rollCallVotes RollCallVote[]
-  sponsoredBills Bill[]       @relation("BillSponsor")
+  fieldOffices    FieldOffice[]
+  users           User[]           @relation("UserMembers")
+  memberVotes     MemberVote[]
+  rollCallVotes   RollCallVote[]
+  sponsoredBills  Bill[]           @relation("BillSponsor")
   contactMessages ContactMessage[]
-  feedSource     FeedSource?
-  repTerms       UserRepTerm[]
+  feedSource      FeedSource?
+  repTerms        UserRepTerm[]
 }
 
 model FieldOffice {
-  id        Int    @id @default(autoincrement())
-  memberId  String
-  member    Member @relation(fields: [memberId], references: [id])
+  id       Int    @id @default(autoincrement())
+  memberId String
+  member   Member @relation(fields: [memberId], references: [id])
 
-  address   String?
-  city      String?
-  state     String?
-  zipcode   String?
-  phone     String?
+  address String?
+  city    String?
+  state   String?
+  zipcode String?
+  phone   String?
 }
 
 //
@@ -96,18 +98,18 @@ model FieldOffice {
 // Bills (NEW – primary entity)
 // ==========================
 model Bill {
-  id              String   @id
-  congress        Int
-  billType        String
-  billNumber      String
+  id         String @id
+  congress   Int
+  billType   String
+  billNumber String
 
-  title           String
-  summary         String?
+  title   String
+  summary String?
 
   // Claude "explain like I'm 12" translation — computed once (paid) and cached
   // here so every later reader gets it free (no repeat LLM calls).
   plainSummary      String?
-  plainSummaryModel String?   // which model produced it (provenance)
+  plainSummaryModel String? // which model produced it (provenance)
   plainSummaryAt    DateTime? // when it was generated
   // ^ LEGACY (free-text /translate output) — no longer read or written. Drop in a
   //   later migration after confirming the columns are still empty.
@@ -119,41 +121,43 @@ model Bill {
   // Scalar copy of aiSummary.textVersion so "missing" / "stale" are plain queries.
   aiSummaryTextVersion String?
 
-  status          String?   // coarse label (latestAction text)
-  stage           String?   // where in the legislative process (derived from actions)
-  actions         Json?     // full action history incl. recordedVotes (roll calls)
+  status  String? // coarse label (latestAction text)
+  stage   String? // where in the legislative process (derived from actions)
+  actions Json? // full action history incl. recordedVotes (roll calls)
 
-  chamber         String?   // House | Senate
-  originChamber   String?
-  policyArea      String?
-  subjects        Json?     // string[] (SQLite has no scalar list type)
-  cosponsorCount  Int?
+  chamber        String? // House | Senate
+  originChamber  String?
+  policyArea     String?
+  subjects       Json? // string[] (SQLite has no scalar list type)
+  cosponsorCount Int?
 
-  congressGovUrl  String?   // canonical congress.gov link
-  textVersionUrl  String?   // link to bill text (feeds /extract-text + simplifier)
+  congressGovUrl String? // canonical congress.gov link
+  textVersionUrl String? // link to bill text (feeds /extract-text + simplifier)
 
   latestActionText String?
   latestActionDate DateTime?
-  introducedDate  DateTime?
-  lastActionDate  DateTime?
+  introducedDate   DateTime?
+  lastActionDate   DateTime?
 
   sponsorBioguideId String?
-  sponsor         Member?   @relation("BillSponsor", fields: [sponsorBioguideId], references: [id])
+  sponsor           Member? @relation("BillSponsor", fields: [sponsorBioguideId], references: [id])
 
   rollCalls       RollCall[]
+  events          BillEvent[]
   userVotes       Vote[]
   comments        BillComment[]
   contactMessages ContactMessage[]
   enrichment      BillEnrichment?
+  followers       BillFollow[]
 
-  // Feed queries: stable sort (latestActionDate, id) and the stage facet.
-  @@index([congress, latestActionDate, id])
-  @@index([congress, stage])
-
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@unique([congress, billType, billNumber])
+  // Feed queries: stable sort (latestActionDate, id) and the stage facet.
+  @@index([congress, latestActionDate, id])
+  @@index([congress, introducedDate, id]) // hopper default sort (GET /bills sort=introduced)
+  @@index([congress, stage])
 }
 
 //
@@ -161,14 +165,14 @@ model Bill {
 // User votes on bills
 // ==========================
 model Vote {
-  id      Int      @id @default(autoincrement())
-  userId  Int
-  billId  String
-  vote    String
-  date    DateTime
+  id     Int      @id @default(autoincrement())
+  userId Int
+  billId String
+  vote   String
+  date   DateTime
 
-  user    User     @relation(fields: [userId], references: [id])
-  bill    Bill     @relation(fields: [billId], references: [id])
+  user User @relation(fields: [userId], references: [id])
+  bill Bill @relation(fields: [billId], references: [id])
 
   @@unique([userId, billId])
 }
@@ -179,30 +183,56 @@ model Vote {
 // (can coexist with roll calls)
 // ==========================
 model MemberVote {
-  id         Int      @id @default(autoincrement())
-  billId     String
-  vote       String
-  date       DateTime
+  id     Int      @id @default(autoincrement())
+  billId String
+  vote   String
+  date   DateTime
 
   bioguideId String
-  member     Member   @relation(fields: [bioguideId], references: [id])
+  member     Member @relation(fields: [bioguideId], references: [id])
 }
 
 //
 // ==========================
 // Roll calls (NEW – voting events)
 // ==========================
-model RollCall {
-  id          Int      @id @default(autoincrement())
-  billId      String
-  chamber     String   // House | Senate
-  rollNumber  Int
-  date        DateTime
-  question    String
-  result      String
+// A milestone in a bill's progress, derived from its congress.gov action history
+// (src/ingestion/billEvents.ts). Feeds the "What's Moving" log. `date` is the
+// action date (UTC midnight), so duplicate action listings collapse on the unique.
+enum BillEventType {
+  reported
+  passedHouse
+  passedSenate
+  passedBoth
+  toPresident
+  signed
+  vetoed
+}
 
-  bill        Bill     @relation(fields: [billId], references: [id])
-  votes       RollCallVote[]
+model BillEvent {
+  id        Int           @id @default(autoincrement())
+  billId    String
+  bill      Bill          @relation(fields: [billId], references: [id])
+  type      BillEventType
+  date      DateTime
+  detail    Json? // { text, chamber?, tally?: [yea, nay], method?: "recorded" | "voice" | "unanimous" }
+  createdAt DateTime      @default(now())
+
+  @@unique([billId, type, date])
+  @@index([date])
+}
+
+model RollCall {
+  id         Int      @id @default(autoincrement())
+  billId     String
+  chamber    String // House | Senate
+  rollNumber Int
+  date       DateTime
+  question   String
+  result     String
+
+  bill  Bill           @relation(fields: [billId], references: [id])
+  votes RollCallVote[]
 
   @@unique([billId, chamber, rollNumber])
 }
@@ -212,14 +242,14 @@ model RollCall {
 // Individual roll call votes (NEW)
 // ==========================
 model RollCallVote {
-  id           Int      @id @default(autoincrement())
-  rollCallId   Int
-  bioguideId   String
-  party        String
-  vote         String   // Yea | Nay | Present | Not Voting
+  id         Int    @id @default(autoincrement())
+  rollCallId Int
+  bioguideId String
+  party      String
+  vote       String // Yea | Nay | Present | Not Voting
 
-  rollCall     RollCall @relation(fields: [rollCallId], references: [id])
-  member       Member?  @relation(fields: [bioguideId], references: [id])
+  rollCall RollCall @relation(fields: [rollCallId], references: [id])
+  member   Member?  @relation(fields: [bioguideId], references: [id])
 
   @@unique([rollCallId, bioguideId])
 }
@@ -238,9 +268,9 @@ model ContactMessage {
   deliveryMethod String
   createdAt      DateTime @default(now())
 
-  user           User     @relation(fields: [userId], references: [id])
-  member         Member   @relation(fields: [bioguideId], references: [id])
-  bill           Bill     @relation(fields: [billId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+  member Member @relation(fields: [bioguideId], references: [id])
+  bill   Bill   @relation(fields: [billId], references: [id])
 
   @@index([billId, bioguideId])
   @@index([userId, createdAt])
@@ -257,28 +287,28 @@ model BillComment {
   body      String
   createdAt DateTime @default(now())
 
-  bill      Bill     @relation(fields: [billId], references: [id])
-  user      User     @relation(fields: [userId], references: [id])
+  bill Bill @relation(fields: [billId], references: [id])
+  user User @relation(fields: [userId], references: [id])
 
   @@index([billId, createdAt])
 }
 
 model IngestionRun {
-  id        Int      @id @default(autoincrement())
-  job       String   // "daily-bills" | "rep-refresh" | etc
-  startedAt DateTime @default(now())
+  id        Int       @id @default(autoincrement())
+  job       String // "daily-bills" | "rep-refresh" | etc
+  startedAt DateTime  @default(now())
   endedAt   DateTime?
-  status    String   // "running" | "success" | "failed"
+  status    String // "running" | "success" | "failed"
   message   String?
 }
 
 model BillEnrichment {
-  billId     String  @id
-  bill       Bill    @relation(fields: [billId], references: [id])
-  status     String  // "pending" | "done" | "failed"
-  attempts   Int     @default(0)
-  lastError  String?
-  updatedAt  DateTime @updatedAt
+  billId    String   @id
+  bill      Bill     @relation(fields: [billId], references: [id])
+  status    String // "pending" | "done" | "failed"
+  attempts  Int      @default(0)
+  lastError String?
+  updatedAt DateTime @updatedAt
 }
 
 // Raw roll-call XML from clerk.house.gov / senate.gov, served by /api/roll-call.
@@ -329,16 +359,16 @@ enum FeedLane {
 // attach here (not to an account) so a source can't escape its record by
 // switching platforms or handles.
 model FeedSource {
-  id        Int            @id @default(autoincrement())
-  slug      String         @unique // "member-R000600", "org-propublica"
+  id        Int             @id @default(autoincrement())
+  slug      String          @unique // "member-R000600", "org-propublica"
   name      String
   kind      FeedSourceKind
-  lane      FeedLane       @default(WIRE)
-  memberId  String?        @unique
-  member    Member?        @relation(fields: [memberId], references: [id])
-  active    Boolean        @default(true)
-  createdAt DateTime       @default(now())
-  updatedAt DateTime       @updatedAt
+  lane      FeedLane        @default(WIRE)
+  memberId  String?         @unique
+  member    Member?         @relation(fields: [memberId], references: [id])
+  active    Boolean         @default(true)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
   accounts  SocialAccount[]
 
   @@index([lane, kind, active])
@@ -397,8 +427,8 @@ model UserRepTerm {
   user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   memberId  String
   member    Member        @relation(fields: [memberId], references: [id], onDelete: Cascade)
-  startedAt DateTime?     // null = link predates this table (backfilled)
-  endedAt   DateTime?     // null = still this user's rep
+  startedAt DateTime? // null = link predates this table (backfilled)
+  endedAt   DateTime? // null = still this user's rep
   endReason RepEndReason? // set when endedAt is
 
   @@index([userId, endedAt])
@@ -406,8 +436,33 @@ model UserRepTerm {
 }
 
 enum RepEndReason {
-  LEFT_OFFICE  // member no longer on the congress.gov roster
+  LEFT_OFFICE // member no longer on the congress.gov roster
   REDISTRICTED // member still serving; user's district/state changed under them
-  MOVED        // reserved: user changed address (no address-edit flow exists yet)
-  OTHER        // roster/district correction or anything unclassified
+  MOVED // reserved: user changed address (no address-edit flow exists yet)
+  OTHER // roster/district correction or anything unclassified
+}
+
+// ==========================
+// Personal preferences for What's Moving (private to the user; never counted or
+// exposed to anyone else). Both go away with the account (cascade).
+// ==========================
+model UserTopic {
+  userId     Int
+  policyArea String // a Bill.policyArea value (congress.gov policy area)
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, policyArea])
+}
+
+model BillFollow {
+  userId    Int
+  billId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, billId])
 }

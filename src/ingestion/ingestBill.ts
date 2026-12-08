@@ -9,6 +9,8 @@ import {
 import { upsertBill } from './upsertBill';
 import { upsertMember } from './upsertMember';
 import { upsertRollCalls } from './upsertRollCalls';
+import { upsertBillEvents } from './billEvents';
+import { errSummary } from '../utils/safeError';
 
 /** A missing sub-resource shouldn't sink the whole bill — degrade gracefully. */
 async function safe<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
@@ -40,7 +42,7 @@ export async function ingestBill(params: { congress: number; billType: string; b
 		safe(() => getBillActions(ref), [] as any[]),
 	]);
 
-	await prisma.$transaction(async (tx) => {
+	const saved = await prisma.$transaction(async (tx) => {
 		// Upsert the sponsor as a Member first so the Bill FK resolves.
 		const sponsor = bill.sponsors?.[0];
 		if (sponsor?.bioguideId) {
@@ -57,5 +59,14 @@ export async function ingestBill(params: { congress: number; billType: string; b
 			create: { billId: saved.id, status: 'done', attempts: 1 },
 			update: { status: 'done', attempts: { increment: 1 }, lastError: null },
 		});
+		return saved;
 	});
+
+	// Milestones (reported, passed a chamber, signed…) for the What's Moving log,
+	// derived from the full action history so a stage that moved forward between
+	// ingests gets its real date. Idempotent on (billId, type, date). Kept OUTSIDE
+	// the bill transaction: a failure here must never roll back the bill itself.
+	await upsertBillEvents(prisma, saved.id, saved.billType, actions).catch((err) =>
+		console.warn(`[ingest] events for ${saved.id} not written (retried next ingest): ${errSummary(err)}`)
+	);
 }
