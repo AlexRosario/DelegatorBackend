@@ -156,6 +156,10 @@ export async function getBillTextVersions(p: BillRef): Promise<any[]> {
 	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/text`, (d) => d.textVersions);
 }
 
+export async function getBillTitles(p: BillRef): Promise<any[]> {
+	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/titles`, (d) => d.titles);
+}
+
 export async function getBillActions(p: BillRef): Promise<any[]> {
 	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/actions`, (d) => d.actions);
 }

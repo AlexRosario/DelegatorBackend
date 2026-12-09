@@ -20,6 +20,7 @@
 		"ingest:backfill": "npm run build && node dist/src/workers/backfillBills.js",
 		"reconcile:delegations": "npm run build && node dist/src/workers/reconcileDelegations.js",
 		"backfill:rollcalls": "ts-node src/workers/backfillRollCalls.ts",
+		"backfill:titles": "ts-node src/workers/backfillBillTitles.ts",
 		"wire:sync": "npm run build && node dist/src/workers/wireSync.js",
 		"wire:sync:dev": "ts-node src/workers/wireSync.ts",
 		"wire:ingest": "npm run build && node dist/src/workers/wireIngest.js",

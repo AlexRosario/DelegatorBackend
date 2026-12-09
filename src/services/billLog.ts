@@ -1,48 +1,24 @@
 import { Prisma, type BillEventType } from '@prisma/client';
 import prisma from '../../prisma/prisma';
 import { billLabel, billTypeOf } from './billLabel';
-import { MIN_GROUP_SIZE } from './privacy';
 import { parseTally } from '../ingestion/billEvents';
 import { CURRENT_CONGRESS } from './congress';
 import { failedOverrideIds } from './vetoes';
+import { MOST_VIEWED_PAGE_URL, MOST_VIEWED_SOURCE } from './mostViewed';
 
 /**
  * "What's Moving" log (GET /log). Two tabs:
- *  - pertinent: bill milestones (BillEvent) and roll calls from the last 7 days
- *  - trending:  Delegator activity (verified users, privacy-gated) + roll-call and
- *               latest-action recency
- * The national candidate pool (top 100, no personal data) is cached for 15 min;
- * per-reader parts (your rep, what you can do next) are layered on copies.
+ *  - pertinent: every pending bill in the current Congress, ranked by stage
+ *               (national order cached 15 min; per-reader reorder within a tier)
+ *  - trending:  the latest outside-attention snapshot (AttentionItem), for now
+ *               congress.gov's weekly most-viewed list, in its own rank order
  */
 
 export type LogTab = 'pertinent' | 'trending';
-export type EntryType = 'advanced' | 'rollcall' | 'yourRep' | 'mentioned' | 'active' | 'update';
-type ReasonType = Exclude<EntryType, 'yourRep' | 'mentioned'>;
+export type EntryType = 'advanced' | 'rollcall' | 'yourRep';
+type ReasonType = Exclude<EntryType, 'yourRep'>;
 
 type Reason = { type: ReasonType; score: number; date: Date; line: string; tag: string };
-
-type Candidate = {
-	billId: string;
-	title: string;
-	headline: string | null;
-	finished: boolean;
-	sponsorBioguideId: string | null;
-	reasons: Reason[]; // best first
-	score: number;
-};
-
-export type LogEntry = {
-	billId: string;
-	title: string;
-	headline: string | null;
-	type: EntryType;
-	line: string;
-	whyYou: string | null;
-	tags: string[];
-	action: 'vote' | 'message' | 'read';
-	eventDate: string; // YYYY-MM-DD
-	score: number;
-};
 
 export type LogReader = {
 	userId: number;
@@ -51,10 +27,7 @@ export type LogReader = {
 
 const DAY = 864e5;
 const WINDOW_DAYS = 7;
-const POOL_SIZE = 100;
-const PAGE_SIZE = 20;
 const CACHE_MS = 15 * 60_000;
-const YOUR_REP_BONUS = 25;
 const DECAY_PER_DAY = 3;
 
 const EVENT_POINTS: Record<BillEventType, number> = {
@@ -158,62 +131,10 @@ export function rollCallLine(chamber: string, question: string, billId: string):
 	return failed ? `A ${chamber} vote ${phrase} failed, ${tallyText(tally)}.` : `The ${chamber} voted ${tallyText(tally)} ${phrase}.`;
 }
 
-function updateLine(billId: string, latestActionText: string): string {
-	const text = latestActionText.replace(/\s*\((CR|consideration)[^)]*\)/g, '').replace(/\s+/g, ' ').trim();
-	const short = text.length > 140 ? `${text.slice(0, 137).replace(/\s+\S*$/, '')}…` : text;
-	return `${billLabel(billId)}: ${short}`;
-}
-
-// ---------- national candidate pool ----------
-
-type BillInfo = {
-	id: string;
-	title: string;
-	aiSummary: Prisma.JsonValue;
-	stage: string | null;
-	sponsorBioguideId: string | null;
-	latestActionText: string | null;
-	latestActionDate: Date | null;
-};
+// ---------- shared ----------
 
 // Same filter as the bill feed: "Reserved for the Speaker" placeholders have no content.
 const NOT_RESERVED: Prisma.BillWhereInput = { NOT: { title: { startsWith: 'Reserved for the', mode: 'insensitive' } } };
-
-const BILL_SELECT = {
-	id: true,
-	title: true,
-	aiSummary: true,
-	stage: true,
-	sponsorBioguideId: true,
-	latestActionText: true,
-	latestActionDate: true,
-} as const;
-
-function assemble(reasonsByBill: Map<string, Reason[]>, bills: BillInfo[], eventTypesByBill: Map<string, Set<string>>): Candidate[] {
-	const info = new Map(bills.map((b) => [b.id, b]));
-	const out: Candidate[] = [];
-	for (const [billId, reasons] of reasonsByBill) {
-		const b = info.get(billId);
-		if (!b) continue;
-		reasons.sort((x, y) => y.score - x.score || y.date.getTime() - x.date.getTime());
-		const types = eventTypesByBill.get(billId);
-		out.push({
-			billId,
-			title: b.title,
-			headline: (b.aiSummary as { headline?: string } | null)?.headline ?? null,
-			finished: FINISHED_STAGES.has(b.stage ?? '') || Boolean(types?.has('signed') || types?.has('vetoed')),
-			sponsorBioguideId: b.sponsorBioguideId,
-			reasons,
-			score: reasons[0].score,
-		});
-	}
-	return out.sort((a, b) => b.score - a.score || a.billId.localeCompare(b.billId)).slice(0, POOL_SIZE);
-}
-
-const push = (m: Map<string, Reason[]>, billId: string, r: Reason) => {
-	if (!m.has(billId)) m.set(billId, []);
-	m.get(billId)!.push(r);
-};
 
 async function recentEventsAndRollCalls(now: Date) {
 	const since = new Date(now.getTime() - WINDOW_DAYS * DAY);
@@ -227,99 +148,6 @@ async function recentEventsAndRollCalls(now: Date) {
 		eventTypesByBill.get(e.billId)!.add(e.type);
 	}
 	return { events, rollCalls, eventTypesByBill };
-}
-
-export async function buildPertinent(now: Date): Promise<Candidate[]> {
-	const { events, rollCalls, eventTypesByBill } = await recentEventsAndRollCalls(now);
-	const reasons = new Map<string, Reason[]>();
-	for (const e of events) {
-		push(reasons, e.billId, {
-			type: 'advanced',
-			score: decayed(eventPoints(e.type, e.billId), e.date, now),
-			date: e.date,
-			line: eventLine(e.type, e.billId, e.detail as EventDetail),
-			tag: EVENT_TAG[e.type],
-		});
-	}
-	for (const rc of rollCalls) {
-		push(reasons, rc.billId, {
-			type: 'rollcall',
-			score: decayed(30, etDay(rc.date), now),
-			date: etDay(rc.date),
-			line: rollCallLine(rc.chamber, rc.question, rc.billId),
-			tag: 'Roll-call vote',
-		});
-	}
-	const bills = await prisma.bill.findMany({ where: { id: { in: [...reasons.keys()] }, ...NOT_RESERVED }, select: BILL_SELECT });
-	return assemble(reasons, bills, eventTypesByBill);
-}
-
-export async function buildTrending(now: Date): Promise<Candidate[]> {
-	const since = new Date(now.getTime() - WINDOW_DAYS * DAY);
-	const { events, rollCalls, eventTypesByBill } = await recentEventsAndRollCalls(now);
-	const reasons = new Map<string, Reason[]>();
-
-	// Delegator activity: distinct email-verified users who voted, commented or
-	// messaged a rep about the bill this week. Groups under MIN_GROUP_SIZE are
-	// dropped BEFORE scoring, so rank order can't leak small counts either.
-	const active = await prisma.$queryRaw<{ billId: string; n: number }[]>`
-		SELECT x."billId", COUNT(DISTINCT x."userId")::int AS n
-		FROM (
-			SELECT "billId", "userId" FROM "Vote" WHERE "date" >= ${since} AND "date" <= ${now}
-			UNION ALL SELECT "billId", "userId" FROM "BillComment" WHERE "createdAt" >= ${since} AND "createdAt" <= ${now}
-			UNION ALL SELECT "billId", "userId" FROM "ContactMessage" WHERE "billId" IS NOT NULL AND "createdAt" >= ${since} AND "createdAt" <= ${now}
-		) x
-		JOIN "User" u ON u.id = x."userId" AND u."emailVerified" = true
-		GROUP BY x."billId"
-		HAVING COUNT(DISTINCT x."userId") >= ${MIN_GROUP_SIZE}`;
-	for (const a of active) {
-		push(reasons, a.billId, {
-			type: 'active',
-			score: 2 * a.n,
-			date: now,
-			line: `${a.n} Delegator members weighed in on ${billLabel(a.billId)} this week.`,
-			tag: 'Active on Delegator',
-		});
-	}
-
-	// Roll-call recency: the latest roll call per bill.
-	const latestRc = new Map<string, (typeof rollCalls)[number]>();
-	for (const rc of rollCalls) {
-		const prev = latestRc.get(rc.billId);
-		if (!prev || rc.date > prev.date) latestRc.set(rc.billId, rc);
-	}
-	for (const rc of latestRc.values()) {
-		push(reasons, rc.billId, {
-			type: 'rollcall',
-			score: decayed(30, etDay(rc.date), now),
-			date: etDay(rc.date),
-			line: rollCallLine(rc.chamber, rc.question, rc.billId),
-			tag: 'Roll-call vote',
-		});
-	}
-
-	// Latest-action recency (milestone wording when the latest action is one).
-	const recent = await prisma.bill.findMany({
-		where: { latestActionDate: { gte: since, lte: now }, ...NOT_RESERVED },
-		select: { id: true, latestActionText: true, latestActionDate: true },
-	});
-	// Highest-value milestone per bill and day.
-	const eventOn = new Map<string, (typeof events)[number]>();
-	for (const e of events) {
-		const key = `${e.billId}|${isoDay(e.date)}`;
-		const prev = eventOn.get(key);
-		if (!prev || eventPoints(e.type, e.billId) > eventPoints(prev.type, prev.billId)) eventOn.set(key, e);
-	}
-	for (const b of recent) {
-		const date = b.latestActionDate!;
-		const ev = eventOn.get(`${b.id}|${isoDay(date)}`);
-		push(reasons, b.id, ev
-			? { type: 'advanced', score: decayed(15, date, now), date, line: eventLine(ev.type, b.id, ev.detail as EventDetail), tag: EVENT_TAG[ev.type] }
-			: { type: 'update', score: decayed(15, date, now), date, line: updateLine(b.id, b.latestActionText ?? ''), tag: 'New action' });
-	}
-
-	const bills = await prisma.bill.findMany({ where: { id: { in: [...reasons.keys()] }, ...NOT_RESERVED }, select: BILL_SELECT });
-	return assemble(reasons, bills, eventTypesByBill);
 }
 
 // ---------- Pertinent v2: every pending bill, ranked by stage ----------
@@ -623,26 +451,13 @@ async function hydrate(slice: PendingItem[], reader: LogReader | null, now: Date
 	});
 }
 
-const cache = new Map<LogTab, { at: number; generatedAt: string; pool: Promise<Candidate[]> }>();
-
-/** National pool for a tab, cached 15 min; concurrent misses share one build. */
-export function nationalPool(tab: LogTab): { generatedAt: string; pool: Promise<Candidate[]> } {
-	const hit = cache.get(tab);
-	if (hit && Date.now() - hit.at < CACHE_MS) return hit;
-	const now = new Date();
-	const entry = { at: now.getTime(), generatedAt: now.toISOString(), pool: tab === 'pertinent' ? buildPertinent(now) : buildTrending(now) };
-	entry.pool.catch(() => cache.delete(tab)); // never cache a failure
-	cache.set(tab, entry);
-	return entry;
-}
-
 // ---------- per-reader layer ----------
 
 const voteWord = (v: string) => (v === 'Yea' ? 'Yes' : v === 'Nay' ? 'No' : v === 'Present' ? 'Present' : null);
 
 type RepSignal = { sponsored: boolean; vote?: { vote: string; short: string } };
 
-/** since=null: any roll call up to now (v2 Pertinent); otherwise only this window (v1 / Trending). */
+/** since=null: any roll call up to now; otherwise only this window. */
 async function repSignals(reader: LogReader, candidates: { billId: string; sponsorBioguideId: string | null }[], now: Date, since: Date | null = new Date(now.getTime() - WINDOW_DAYS * DAY)) {
 	const repIds = reader.reps.map((r) => r.id);
 	const billIds = candidates.map((c) => c.billId);
@@ -693,35 +508,107 @@ function whyYouText(reader: LogReader, perRep: Map<string, RepSignal>): string {
 	return parts.join(' ');
 }
 
-/** Top 20 for this reader (or a signed-out visitor). Never mutates the cached pool. */
-export async function personalize(pool: Candidate[], reader: LogReader | null, now = new Date()): Promise<LogEntry[]> {
-	const signals = reader ? await repSignals(reader, pool, now) : new Map<string, Map<string, RepSignal>>();
-	const voted = reader
-		? new Set(
-				(await prisma.vote.findMany({ where: { userId: reader.userId, billId: { in: pool.map((c) => c.billId) } }, select: { billId: true } })).map(
-					(v) => v.billId
-				)
-		  )
-		: new Set<string>();
+// ---------- Trending: outside attention (congress.gov most viewed) ----------
 
-	const entries: LogEntry[] = pool.map((c) => {
-		const top = c.reasons[0];
-		const perRep = signals.get(c.billId);
-		const tags = [...new Set(c.reasons.slice(1).map((r) => r.tag))].filter((t) => t !== top.tag);
-		if (perRep) tags.unshift('Your rep');
-		const action: LogEntry['action'] = c.finished ? 'read' : reader && voted.has(c.billId) ? 'message' : 'vote';
-		return {
-			billId: c.billId,
-			title: c.title,
-			headline: c.headline,
-			type: perRep ? 'yourRep' : top.type,
-			line: top.line,
-			whyYou: reader && perRep ? whyYouText(reader, perRep) : null,
-			tags,
-			action,
-			eventDate: isoDay(top.date),
-			score: c.score + (perRep ? YOUR_REP_BONUS : 0),
-		};
+const TRENDING_LIMIT = 10;
+
+export type TrendingEntry = {
+	billId: string;
+	title: string;
+	headline: string | null;
+	rank: number;
+	tier: Tier | null; // null: not pending (became law, failed, older Congress…)
+	followed: boolean;
+	type: 'mostViewed';
+	line: string;
+	whyYou: string | null;
+	tags: string[];
+	action: 'vote' | 'message' | 'read';
+	myVote: 'Yes' | 'No' | null;
+	eventDate: string; // the snapshot day (YYYY-MM-DD)
+};
+
+export type TrendingPage = {
+	source: { name: string; url: string; observedOn: string | null };
+	entries: TrendingEntry[];
+};
+
+/**
+ * The latest most-viewed snapshot (on or before asOf, dev only) in its own rank
+ * order: the same order for everyone, no topic/follow reordering. Signed-in
+ * readers get myVote / followed / whyYou as on Pertinent. Tiers use the same
+ * rules as Pertinent, so a bill shows a tier exactly when Pertinent lists it.
+ */
+export async function trendingPage(reader: LogReader | null, asOf?: Date): Promise<TrendingPage> {
+	const source = { name: 'Congress.gov', url: MOST_VIEWED_PAGE_URL, observedOn: null as string | null };
+	const latest = await prisma.attentionItem.findFirst({
+		where: { source: MOST_VIEWED_SOURCE, ...(asOf ? { observedOn: { lte: asOf } } : {}) },
+		orderBy: { observedOn: 'desc' },
+		select: { observedOn: true },
 	});
-	return entries.sort((a, b) => b.score - a.score || a.billId.localeCompare(b.billId)).slice(0, PAGE_SIZE);
+	if (!latest) return { source, entries: [] };
+	source.observedOn = isoDay(latest.observedOn);
+
+	const items = await prisma.attentionItem.findMany({
+		where: { source: MOST_VIEWED_SOURCE, observedOn: latest.observedOn, billId: { not: null } },
+		orderBy: { rank: 'asc' },
+		take: TRENDING_LIMIT,
+		select: { billId: true, rank: true },
+	});
+	const ids = items.map((i) => i.billId!);
+	const now = asOf ?? new Date();
+	const [bills, reportedRows, deadVetoes, myVotes, myFollows, myTopics] = await Promise.all([
+		prisma.bill.findMany({
+			where: { id: { in: ids } },
+			select: { id: true, title: true, aiSummary: true, congress: true, billType: true, stage: true, policyArea: true, sponsorBioguideId: true },
+		}),
+		prisma.billEvent.findMany({ where: { billId: { in: ids }, type: 'reported', date: { lte: now } }, select: { billId: true }, distinct: ['billId'] }),
+		failedOverrideIds(),
+		reader ? prisma.vote.findMany({ where: { userId: reader.userId, billId: { in: ids } }, select: { billId: true, vote: true } }) : Promise.resolve([]),
+		reader ? prisma.billFollow.findMany({ where: { userId: reader.userId, billId: { in: ids } }, select: { billId: true } }) : Promise.resolve([]),
+		reader ? prisma.userTopic.findMany({ where: { userId: reader.userId }, select: { policyArea: true } }) : Promise.resolve([]),
+	]);
+	const info = new Map(bills.map((b) => [b.id, b]));
+	const reported = new Set(reportedRows.map((r) => r.billId));
+	const overrideFailed = new Set(deadVetoes);
+	const followed = new Set(myFollows.map((f) => f.billId));
+	const topicSet = new Set(myTopics.map((t) => t.policyArea));
+	const mine = new Map(myVotes.map((v) => [v.billId, v.vote]));
+	const signals = reader ? await repSignals(reader, bills.map((b) => ({ billId: b.id, sponsorBioguideId: b.sponsorBioguideId })), now, null) : new Map<string, Map<string, RepSignal>>();
+
+	const entries = items.flatMap((it): TrendingEntry[] => {
+		const b = info.get(it.billId!);
+		if (!b) return [];
+		// Pending only in the current Congress, by the same rules as Pertinent / ?pending=true.
+		const tier = b.congress !== CURRENT_CONGRESS ? null : tierOf(b.stage, b.billType, reported.has(b.id), overrideFailed.has(b.id));
+		const perRep = signals.get(b.id);
+		const vote = mine.get(b.id);
+		const myVote = vote === 'yes' || vote === 'Yes' || vote === 'Yea' ? 'Yes' : vote === 'no' || vote === 'No' || vote === 'Nay' ? 'No' : null;
+		const tags: string[] = [];
+		if (tier) tags.push(TIER_TAG[tier]);
+		else if (b.stage === 'Became Law') tags.push('Became law');
+		if (perRep) tags.unshift('Your rep');
+		if (followed.has(b.id)) tags.unshift('You follow this');
+		else if (b.policyArea && topicSet.has(b.policyArea)) tags.unshift(`You follow ${b.policyArea}`);
+		if (vote) tags.unshift(myVote ? `You voted ${myVote}` : 'You voted');
+		const rank = it.rank ?? 0;
+		return [
+			{
+				billId: b.id,
+				title: b.title,
+				headline: (b.aiSummary as { headline?: string } | null)?.headline ?? null,
+				rank,
+				tier,
+				followed: followed.has(b.id),
+				type: 'mostViewed',
+				line: `#${rank} most viewed on Congress.gov this week.`,
+				whyYou: reader && perRep ? whyYouText(reader, perRep) : null,
+				tags,
+				action: !tier ? 'read' : vote ? 'message' : 'vote',
+				myVote,
+				eventDate: source.observedOn!,
+			},
+		];
+	});
+	return { source, entries };
 }

@@ -3,7 +3,8 @@ import 'express-async-errors';
 import type { JwtPayload } from 'jsonwebtoken';
 import prisma from '../../prisma/prisma';
 import { getDataFromToken, tokenFromRequest } from '../utils/auth-utils';
-import { buildTrending, decodeCursor, encodeCursor, LogReader, LogTab, nationalPool, pendingBuild, pendingPage, personalize } from '../services/billLog';
+import { decodeCursor, encodeCursor, LogReader, LogTab, pendingBuild, pendingPage, trendingPage } from '../services/billLog';
+import { firstQuery } from '../utils/query';
 
 const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.env.RAILWAY_ENVIRONMENT_NAME === 'production';
 
@@ -15,19 +16,21 @@ const logController = Router();
  *  - pertinent: every pending bill in the current Congress, ranked by stage.
  *    &limit=1..50 (default 20) &cursor=<nextCursor from the previous page>
  *    → { tab, generatedAt, entries: PendingEntry[], nextCursor: string | null }
- *  - trending (on hold, frontend hides it): → { tab, generatedAt, entries: LogEntry[], nextCursor: null }
+ *  - trending: the latest congress.gov most-viewed snapshot, rank order, same for everyone.
+ *    → { tab, generatedAt, source: { name, url, observedOn | null }, entries: TrendingEntry[] (≤10), nextCursor: null }
+ *    No snapshot yet → entries: [] and source.observedOn: null.
  *
  * Dev only: ?asOf=YYYY-MM-DD builds the log as of the end of that day (UTC),
- * bypassing the national cache — for testing against stale local data. Ignored
- * in production.
+ * bypassing the national cache (trending: the latest snapshot on or before that
+ * day) — for testing against stale local data. Ignored in production.
  */
 logController.get('/log', async (req, res) => {
-	const tab = (req.query.tab ?? 'pertinent') as LogTab;
+	const tab = (firstQuery(req.query.tab) ?? 'pertinent') as LogTab;
 	if (tab !== 'pertinent' && tab !== 'trending') {
 		return res.status(400).json({ message: 'tab must be pertinent or trending' });
 	}
 
-	const asOf = !IS_PRODUCTION && typeof req.query.asOf === 'string' ? req.query.asOf : undefined;
+	const asOf = IS_PRODUCTION ? undefined : firstQuery(req.query.asOf);
 	let asOfDate: Date | undefined;
 	if (asOf !== undefined) {
 		asOfDate = /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? new Date(`${asOf}T23:59:59Z`) : undefined;
@@ -56,10 +59,12 @@ logController.get('/log', async (req, res) => {
 	res.setHeader('Cache-Control', reader || asOfDate ? 'private, no-store' : 'public, max-age=60');
 
 	if (tab === 'pertinent') {
-		const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
+		const rawLimit = firstQuery(req.query.limit);
+		const limit = rawLimit === undefined ? 20 : Number(rawLimit);
 		if (!Number.isInteger(limit) || limit < 1 || limit > 50) return res.status(400).json({ message: 'limit must be 1-50' });
-		const cursor = typeof req.query.cursor === 'string' ? decodeCursor(req.query.cursor) : null;
-		if (req.query.cursor !== undefined && !cursor) return res.status(400).json({ message: 'bad cursor' });
+		const rawCursor = firstQuery(req.query.cursor);
+		const cursor = rawCursor === undefined ? null : decodeCursor(rawCursor);
+		if (rawCursor !== undefined && !cursor) return res.status(400).json({ message: 'bad cursor' });
 		// An expired generation falls back to the current order at the same offset
 		// (a page may repeat or skip a few bills after 15+ min — rare and harmless).
 		const build = pendingBuild({ gen: cursor?.g, asOf: asOfDate });
@@ -69,9 +74,8 @@ logController.get('/log', async (req, res) => {
 		return res.json({ tab, generatedAt: build.generatedAt, entries, nextCursor });
 	}
 
-	const { generatedAt, pool } = asOfDate ? { generatedAt: asOfDate.toISOString(), pool: buildTrending(asOfDate) } : nationalPool(tab);
-	const entries = await personalize(await pool, reader, asOfDate);
-	return res.json({ tab, generatedAt, entries, nextCursor: null });
+	const { source, entries } = await trendingPage(reader, asOfDate);
+	return res.json({ tab, generatedAt: (asOfDate ?? new Date()).toISOString(), source, entries, nextCursor: null });
 });
 
 export { logController };

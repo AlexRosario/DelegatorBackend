@@ -149,6 +149,8 @@ model Bill {
   contactMessages ContactMessage[]
   enrichment      BillEnrichment?
   followers       BillFollow[]
+  attention       AttentionItem[]
+  titles          BillTitle[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -465,4 +467,36 @@ model BillFollow {
   bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
 
   @@unique([userId, billId])
+}
+
+// Outside attention on a bill, one row per bill per source per day (Trending tab).
+// Sources: 'congressMostViewed' (congress.gov weekly most-viewed RSS, fetched
+// daily); news and discourse later. billId is null when the source names a bill
+// we don't have (e.g. an older Congress); those rows are kept but not shown.
+model AttentionItem {
+  id         Int      @id @default(autoincrement())
+  source     String
+  billId     String?
+  rank       Int?
+  url        String
+  headline   String?
+  observedOn DateTime @db.Date
+  createdAt  DateTime @default(now())
+
+  bill Bill? @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@unique([source, billId, observedOn])
+  @@index([source, observedOn])
+}
+
+// A bill's short and popular titles ("SAVE Act", "One Big Beautiful Bill Act")
+// from congress.gov /bill/{c}/{t}/{n}/titles. For matching news to bills.
+model BillTitle {
+  billId    String
+  title     String
+  titleType String // 'short' | 'popular'
+
+  bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@unique([billId, title])
 }

@@ -19,6 +19,7 @@ import { syncRollCallVotes } from './src/workers/syncRollCallVotes';
 import { prefsController } from './src/router/prefs.router';
 import { backfillBillEvents } from './src/workers/backfillBillEvents';
 import { congressStart } from './src/services/congress';
+import { hasMostViewedSnapshot, snapshotMostViewed } from './src/services/mostViewed';
 import prisma from './prisma/prisma';
 
 import locationRoutes from './src/router/location.router';
@@ -179,6 +180,25 @@ cron.schedule(
 	},
 	{ timezone: 'America/New_York' }
 );
+
+// Trending: congress.gov's most-viewed list (weekly, RSS only, no archive) saved as
+// a dated snapshot every day. Also on boot when today's snapshot is missing, so a
+// restart or a missed run never leaves a gap. Feed problems log and return.
+let mostViewedRunning = false;
+async function runMostViewed(why: string) {
+	if (mostViewedRunning) return;
+	mostViewedRunning = true;
+	try {
+		if (why === 'boot' && (await hasMostViewedSnapshot())) return;
+		console.log(`[trending] most-viewed snapshot (${why})`, (await snapshotMostViewed()).message);
+	} catch (err) {
+		console.error('[trending] most-viewed snapshot failed', errSummary(err));
+	} finally {
+		mostViewedRunning = false;
+	}
+}
+cron.schedule('0 7 * * *', () => runMostViewed('cron'), { timezone: 'America/New_York' });
+void runMostViewed('boot');
 
 // First boot after deploy: the Wire has no sources until the 09:30 sync, so
 // seed it now in the background (never blocks listen).

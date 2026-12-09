@@ -5,11 +5,13 @@ import {
 	getBillSubjects,
 	getBillTextVersions,
 	getBillActions,
+	getBillTitles,
 } from '../services/congressGovClient';
 import { upsertBill } from './upsertBill';
 import { upsertMember } from './upsertMember';
 import { upsertRollCalls } from './upsertRollCalls';
 import { upsertBillEvents } from './billEvents';
+import { upsertBillTitles } from './billTitles';
 import { errSummary } from '../utils/safeError';
 
 /** A missing sub-resource shouldn't sink the whole bill — degrade gracefully. */
@@ -35,11 +37,13 @@ export async function ingestBill(params: { congress: number; billType: string; b
 	if (!bill) return;
 
 	// Enrich from sub-resources in parallel (rate-limited by the client).
-	const [summaries, subjects, textVersions, actions] = await Promise.all([
+	// titles: null = fetch failed (keep what we have), not "no titles".
+	const [summaries, subjects, textVersions, actions, titles] = await Promise.all([
 		safe(() => getBillSummaries(ref), [] as any[]),
 		safe(() => getBillSubjects(ref), { legislativeSubjects: [] as any[] }),
 		safe(() => getBillTextVersions(ref), [] as any[]),
 		safe(() => getBillActions(ref), [] as any[]),
+		safe<any[] | null>(() => getBillTitles(ref), null),
 	]);
 
 	const saved = await prisma.$transaction(async (tx) => {
@@ -69,4 +73,12 @@ export async function ingestBill(params: { congress: number; billType: string; b
 	await upsertBillEvents(prisma, saved.id, saved.billType, actions).catch((err) =>
 		console.warn(`[ingest] events for ${saved.id} not written (retried next ingest): ${errSummary(err)}`)
 	);
+
+	// Short/popular titles (news matching). Fetched on every ingest, not just for
+	// new bills: popular titles are often added late. Also outside the transaction.
+	if (titles) {
+		await upsertBillTitles(prisma, saved.id, titles).catch((err) =>
+			console.warn(`[ingest] titles for ${saved.id} not written (retried next ingest): ${errSummary(err)}`)
+		);
+	}
 }

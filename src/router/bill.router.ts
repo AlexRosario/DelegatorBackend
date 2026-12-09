@@ -8,6 +8,7 @@ import type { JwtPayload } from 'jsonwebtoken';
 import { commentSchema } from '../zodSchema';
 import { getFullBill, getBillSummaries, getBillSubjects, getBillTextVersions, getBillActions } from '../services/congressGovClient';
 import { gate, MIN_GROUP_SIZE } from '../services/privacy';
+import { firstQuery, intQuery } from '../utils/query';
 import { resolveState } from '../services/seatHistory';
 import { errSummary } from '../utils/safeError';
 import { failedOverrideIds } from '../services/vetoes';
@@ -121,7 +122,8 @@ const STILL_IN_PLAY: Prisma.BillWhereInput = {
  *  matching what the personalized feed will actually show — the menu and the
  *  feed must be answers to the same question. Guests get corpus counts. */
 billController.get('/bills/facets', async (req, res) => {
-	const congress = Number(req.query.congress ?? 119);
+	const congress = intQuery(req.query.congress, { def: 119, min: 1 });
+	if (congress === null) return res.status(400).json({ message: 'congress must be an integer' });
 	try {
 		const token = tokenFromRequest(req);
 		const payload = getDataFromToken(token) as JwtPayload | null;
@@ -148,26 +150,35 @@ billController.get('/bills/facets', async (req, res) => {
 });
 
 billController.get('/bills', async (req, res) => {
-	const { congress, billType, policyArea, q, filter } = req.query;
-	const take = Math.min(Number(req.query.limit ?? 20), 100);
-	const skip = Number(req.query.offset ?? 0);
+	const billType = firstQuery(req.query.billType);
+	const policyArea = firstQuery(req.query.policyArea);
+	const q = firstQuery(req.query.q);
+	const filter = firstQuery(req.query.filter);
+	// Repeated params use the first value; malformed numbers are a 400 (not a NaN → 500).
+	const congress = intQuery(req.query.congress, { def: 0, min: 1 });
+	const limit = intQuery(req.query.limit, { def: 20, min: 1 });
+	const skip = intQuery(req.query.offset, { def: 0, min: 0 });
+	if (congress === null || limit === null || skip === null) {
+		return res.status(400).json({ message: 'congress, limit and offset must be integers (limit ≥ 1, offset ≥ 0)' });
+	}
+	const take = Math.min(limit, 100);
 
 	// Browsing hides reserved placeholders; an explicit text search still finds them.
 	const where: Prisma.BillWhereInput = q ? {} : { ...NOT_RESERVED };
-	if (congress) where.congress = Number(congress);
-	if (billType) where.billType = String(billType).toLowerCase();
-	if (policyArea) where.policyArea = String(policyArea);
-	if (q) where.title = { contains: String(q), mode: 'insensitive' }; // PG contains is case-sensitive (SQLite's wasn't)
+	if (congress) where.congress = congress;
+	if (billType) where.billType = billType.toLowerCase();
+	if (policyArea) where.policyArea = policyArea;
+	if (q) where.title = { contains: q, mode: 'insensitive' }; // PG contains is case-sensitive (SQLite's wasn't)
 
 	// Facet filters are DB queries, not client-side subsets of loaded pages —
 	// each facet paginates over the full corpus independently. Dimensions are
 	// orthogonal params so they compose (stage + roll call + voted) for free.
-	const stages = String(req.query.stage ?? '')
+	const stages = (firstQuery(req.query.stage) ?? '')
 		.split(',')
 		.filter((s) => BILL_STAGES.has(s));
 	if (stages.length > 0) where.stage = { in: stages };
-	else if (req.query.pending === 'true') where.AND = [await pendingWhere()];
-	if (req.query.hasRollCall === 'true') where.rollCalls = { some: {} };
+	else if (firstQuery(req.query.pending) === 'true') where.AND = [await pendingWhere()];
+	if (firstQuery(req.query.hasRollCall) === 'true') where.rollCalls = { some: {} };
 
 	// Legacy aliases (pre-facet frontend) — keep one deploy cycle, then remove.
 	if (filter === 'passed') where.stage = 'Became Law';
@@ -177,7 +188,7 @@ billController.get('/bills', async (req, res) => {
 	// feed) or select (My Bills) the caller's voted bills exactly — no reliance
 	// on client-side vote logs. Requires a valid JWT; 401 lets the client fall
 	// back to an unpersonalized query rather than a broken feed.
-	const voted = req.query.voted;
+	const voted = firstQuery(req.query.voted);
 	if (voted === 'exclude' || voted === 'only') {
 		const token = tokenFromRequest(req);
 		const payload = getDataFromToken(token) as JwtPayload | null;
@@ -196,7 +207,7 @@ billController.get('/bills', async (req, res) => {
 				// order among ties — without it, offset pages overlap and the client's
 				// dedup starves the infinite scroll.
 				orderBy:
-					req.query.sort === 'updated'
+					firstQuery(req.query.sort) === 'updated'
 						? [{ latestActionDate: 'desc' }, { id: 'asc' }]
 						: [{ introducedDate: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }],
 				take,
@@ -289,8 +300,11 @@ billController.get('/bills/:id', async (req, res) => {
  * GET /bills/:id/comments?cursor=<commentId>&limit=20
  */
 billController.get('/bills/:id/comments', async (req, res) => {
-	const take = Math.min(Number(req.query.limit ?? 20), 100);
-	const cursorId = req.query.cursor ? Number(req.query.cursor) : undefined;
+	const limit = intQuery(req.query.limit, { def: 20, min: 1 });
+	const cursor = intQuery(req.query.cursor, { def: 0, min: 1 });
+	if (limit === null || cursor === null) return res.status(400).json({ message: 'limit and cursor must be positive integers' });
+	const take = Math.min(limit, 100);
+	const cursorId = cursor || undefined;
 
 	const comments = await prisma.billComment.findMany({
 		where: { billId: req.params.id },
