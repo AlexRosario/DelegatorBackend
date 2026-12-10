@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import prisma from '../../prisma/prisma';
 import { makeBillId } from '../ingestion/makeBillId';
+import { markSource } from './sourceStatus';
 
 /**
  * congress.gov "Most-Viewed Bills": a weekly top-10 list ("compiled from weekly
@@ -71,14 +72,21 @@ export async function snapshotMostViewed(now = new Date()): Promise<{ message: s
 			headers: { 'User-Agent': 'Mozilla/5.0 (DelegatorBackend)', Accept: 'application/rss+xml, application/xml' },
 			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 		});
-		if (!res.ok) return { message: `feed HTTP ${res.status}; nothing saved`, saved: 0 };
+		if (!res.ok) {
+			await markSource(MOST_VIEWED_SOURCE, false, `HTTP ${res.status}`);
+			return { message: `feed HTTP ${res.status}; nothing saved`, saved: 0 };
+		}
 		xml = await res.text();
 	} catch (err) {
+		await markSource(MOST_VIEWED_SOURCE, false, (err as Error).name);
 		return { message: `feed fetch failed (${(err as Error).name}); nothing saved`, saved: 0 };
 	}
 
 	const rows = parseMostViewed(xml);
-	if (!rows.length) return { message: 'feed had no items; nothing saved', saved: 0 };
+	if (!rows.length) {
+		await markSource(MOST_VIEWED_SOURCE, false, 'no items');
+		return { message: 'feed had no items; nothing saved', saved: 0 };
+	}
 
 	const ids = rows.flatMap((r) => (r.billId ? [r.billId] : []));
 	const known = new Set((await prisma.bill.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((b) => b.id));
@@ -97,6 +105,7 @@ export async function snapshotMostViewed(now = new Date()): Promise<{ message: s
 		prisma.attentionItem.deleteMany({ where: { source: MOST_VIEWED_SOURCE, observedOn } }),
 		prisma.attentionItem.createMany({ data }),
 	]);
+	await markSource(MOST_VIEWED_SOURCE, true);
 	const matched = data.filter((d) => d.billId).length;
 	return { message: `observedOn=${observedOn.toISOString().slice(0, 10)} listed=${rows.length} matched=${matched} unmatched=${rows.length - matched}`, saved: data.length };
 }

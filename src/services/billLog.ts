@@ -5,13 +5,17 @@ import { parseTally } from '../ingestion/billEvents';
 import { CURRENT_CONGRESS } from './congress';
 import { failedOverrideIds } from './vetoes';
 import { MOST_VIEWED_PAGE_URL, MOST_VIEWED_SOURCE } from './mostViewed';
+import { GDELT_CHANNELS, GDELT_HOME_URL, GDELT_SOURCE } from './gdeltReports';
+import { NEWS_SOURCE, OUTLETS } from './newsFeeds';
+import { STALE_AFTER_MS } from './sourceStatus';
+import { companionKey, ScoredGroup, scoreGroups, SignalRow, Signals, SRC, TRENDING, trendingLine } from './trending';
 
 /**
  * "What's Moving" log (GET /log). Two tabs:
  *  - pertinent: every pending bill in the current Congress, ranked by stage
  *               (national order cached 15 min; per-reader reorder within a tier)
- *  - trending:  the latest outside-attention snapshot (AttentionItem), for now
- *               congress.gov's weekly most-viewed list, in its own rank order
+ *  - trending:  one combined list from outside attention (AttentionItem) over 7 days:
+ *               congress.gov most viewed, GDELT daily reports, free outlets' news feeds
  */
 
 export type LogTab = 'pertinent' | 'trending';
@@ -508,80 +512,244 @@ function whyYouText(reader: LogReader, perRep: Map<string, RepSignal>): string {
 	return parts.join(' ');
 }
 
-// ---------- Trending: outside attention (congress.gov most viewed) ----------
+// ---------- Trending: outside attention (most viewed + GDELT reports + news), see trending.ts ----------
 
-const TRENDING_LIMIT = 10;
+/** Links only: nothing quoted on the site, ever (no headlines, report text or quotes). */
+export type TrendingCoverage = {
+	kind: 'report' | 'news';
+	outlet: string; // "GDELT TV analysis: CNN", "Politico"…
+	url: string; // report PDF or article
+	date: string; // YYYY-MM-DD
+};
 
 export type TrendingEntry = {
-	billId: string;
+	billId: string; // the group's most advanced bill
 	title: string;
-	headline: string | null;
-	rank: number;
+	headline: string | null; // our AI summary headline
+	rank: number; // position in this list (1-based)
 	tier: Tier | null; // null: not pending (became law, failed, older Congress…)
 	followed: boolean;
-	type: 'mostViewed';
+	type: 'mostViewed'; // kept for the deployed frontend; the list now combines all sources
 	line: string;
 	whyYou: string | null;
 	tags: string[];
 	action: 'vote' | 'message' | 'read';
 	myVote: 'Yes' | 'No' | null;
-	eventDate: string; // the snapshot day (YYYY-MM-DD)
+	eventDate: string; // most recent mention (YYYY-MM-DD)
+	signals: Signals;
+	coverage: TrendingCoverage[];
+	companions: string[]; // other bills in the group (House/Senate companions, other NDAA vehicles)
+	score: number;
 };
 
+export type TrendingSource = { name: string; url: string; lastSuccessOn: string | null; stale: boolean };
+
 export type TrendingPage = {
+	sources: TrendingSource[];
+	/** Deprecated: the congress.gov source alone, for the frontend deployed before `sources`. Remove next release. */
 	source: { name: string; url: string; observedOn: string | null };
 	entries: TrendingEntry[];
 };
 
-/**
- * The latest most-viewed snapshot (on or before asOf, dev only) in its own rank
- * order: the same order for everyone, no topic/follow reordering. Signed-in
- * readers get myVote / followed / whyYou as on Pertinent. Tiers use the same
- * rules as Pertinent, so a bill shows a tier exactly when Pertinent lists it.
- */
-export async function trendingPage(reader: LogReader | null, asOf?: Date): Promise<TrendingPage> {
-	const source = { name: 'Congress.gov', url: MOST_VIEWED_PAGE_URL, observedOn: null as string | null };
-	const latest = await prisma.attentionItem.findFirst({
-		where: { source: MOST_VIEWED_SOURCE, ...(asOf ? { observedOn: { lte: asOf } } : {}) },
+/** Display order inside a companion group: became law, then by tier, then latest action. */
+const advancement = (stage: string | null, tier: Tier | null) => (stage === 'Became Law' ? 10 : tier ? TIER_RANK[tier] : 0);
+
+/** Union of current-Congress bills sharing a companion key with any of `ids`. Map: billId → group key. */
+export async function companionGroups(ids: string[]): Promise<Map<string, string>> {
+	const own = await prisma.billTitle.findMany({
+		where: { billId: { in: ids }, titleType: 'short', bill: { congress: CURRENT_CONGRESS } },
+		select: { billId: true, title: true },
+	});
+	const keys = [...new Set(own.map((t) => companionKey(t.title)))];
+	const ndaa = keys.filter((k) => k.startsWith('national defense authorization act for fiscal year'));
+	const others = keys.length
+		? await prisma.billTitle.findMany({
+				where: {
+					titleType: 'short',
+					bill: { congress: CURRENT_CONGRESS },
+					OR: [
+						...[...new Set(own.map((t) => t.title))].map((title) => ({ title: { equals: title, mode: 'insensitive' as const } })),
+						...ndaa.map((k) => ({ title: { endsWith: k.replace('national defense authorization act for fiscal year', 'National Defense Authorization Act for Fiscal Year'), mode: 'insensitive' as const } })),
+					],
+				},
+				select: { billId: true, title: true },
+		  })
+		: [];
+	// Union-find. Same companion key is necessary but not sufficient: the bills must also be related by CRS
+	// (any relationship type, cached in RelatedBills), except NDAA vehicles of the same fiscal year, which always
+	// group. Same-name but unrelated bills, like the four "Stop Insider Trading Act" bills, stay apart because CRS
+	// tagged them with other relations. CRS never tags some bills at all; when both bills were fetched and neither
+	// has any relation, the shared name alone groups them (every such pair checked on 2026-12-10 was a real
+	// House/Senate companion). Bills not fetched yet stay separate.
+	const parent = new Map<string, string>();
+	const find = (x: string): string => {
+		while (parent.get(x) !== x) x = parent.get(x) ?? (parent.set(x, x), x);
+		return x;
+	};
+	const union = (a: string, b: string) => parent.set(find(a), find(b));
+	for (const id of ids) parent.set(id, id);
+	const byKey = new Map<string, Set<string>>();
+	for (const t of [...own, ...others]) {
+		if (!parent.has(t.billId)) parent.set(t.billId, t.billId);
+		const k = companionKey(t.title);
+		byKey.set(k, (byKey.get(k) ?? new Set()).add(t.billId));
+	}
+	const multi = [...byKey].filter(([, s]) => s.size > 1);
+	const relRows = await prisma.relatedBills.findMany({ where: { billId: { in: [...new Set(multi.flatMap(([, s]) => [...s]))] } }, select: { billId: true, related: true } });
+	const rel = new Map(relRows.map((r) => [r.billId, new Set(r.related)]));
+	const untagged = (id: string) => rel.get(id)?.size === 0;
+	const related = (a: string, b: string) => !!(rel.get(a)?.has(b) || rel.get(b)?.has(a)) || (untagged(a) && untagged(b));
+	for (const [k, set] of multi) {
+		const list = [...set];
+		const ndaaKey = k.startsWith('national defense authorization act for fiscal year');
+		for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (ndaaKey || related(list[i], list[j])) union(list[i], list[j]);
+	}
+	return new Map([...parent.keys()].map((id) => [id, find(id)]));
+}
+
+async function trendingSources(now: Date): Promise<TrendingSource[]> {
+	const [statuses, latest] = await Promise.all([
+		prisma.sourceStatus.findMany(),
+		// Fallback for sources with no status row yet (most-viewed snapshots taken before SourceStatus existed).
+		prisma.attentionItem.groupBy({ by: ['source', 'outlet'], _max: { observedOn: true } }),
+	]);
+	const status = new Map(statuses.map((s) => [s.name, s.lastSuccessAt]));
+	const pick = (names: string[], fallback: (Date | null | undefined)[]) => {
+		const times = [...names.map((n) => status.get(n)), ...fallback].filter((d): d is Date => !!d).map((d) => d.getTime());
+		const last = times.length ? new Date(Math.max(...times)) : null;
+		return { lastSuccessOn: last ? isoDay(last) : null, stale: !last || now.getTime() - last.getTime() >= STALE_AFTER_MS };
+	};
+	const latestOf = (source: string, outlet?: string) => latest.filter((l) => l.source === source && (outlet === undefined || l.outlet === outlet)).map((l) => l._max.observedOn);
+	return [
+		{ name: 'Congress.gov', url: MOST_VIEWED_PAGE_URL, ...pick([MOST_VIEWED_SOURCE], latestOf(MOST_VIEWED_SOURCE)) },
+		{ name: 'GDELT Project', url: GDELT_HOME_URL, ...pick(Object.keys(GDELT_CHANNELS).map((c) => `${GDELT_SOURCE}:${c}`), []) },
+		...OUTLETS.filter((o) => o.enabled).map((o) => ({ name: o.name, url: o.homeUrl, ...pick([`${NEWS_SOURCE}:${o.key}`], []) })),
+	];
+}
+
+type TrendingItem = {
+	bill: { id: string; title: string; aiSummary: unknown; stage: string | null; policyArea: string | null; sponsorBioguideId: string | null };
+	tier: Tier | null;
+	companions: string[];
+	g: Pick<ScoredGroup, 'signals' | 'score' | 'lastMention'>;
+	coverage: TrendingCoverage[];
+};
+type TrendingNational = { sources: TrendingSource[]; legacy: TrendingPage['source']; items: TrendingItem[] };
+
+// The list is the same for everyone: build it once per 10 minutes (per asOf day in dev) and personalize per reader.
+const TRENDING_CACHE_MS = 10 * 60_000;
+const trendingCache = new Map<string, { at: number; value: Promise<TrendingNational> }>();
+
+function trendingNational(asOf?: Date): Promise<TrendingNational> {
+	const key = asOf ? isoDay(asOf) : 'live';
+	const hit = trendingCache.get(key);
+	if (hit && Date.now() - hit.at < TRENDING_CACHE_MS) return hit.value;
+	const value = buildTrendingNational(asOf ?? new Date());
+	trendingCache.set(key, { at: Date.now(), value });
+	value.catch(() => trendingCache.delete(key)); // never cache a failure
+	return value;
+}
+
+async function buildTrendingNational(now: Date): Promise<TrendingNational> {
+	const sources = await trendingSources(now);
+	const legacy = { name: 'Congress.gov', url: MOST_VIEWED_PAGE_URL, observedOn: null as string | null };
+	const srcs = [SRC.mostViewed, SRC.report, SRC.news];
+
+	// Anchor the window on the newest data we have, so a full outage still shows the last good list.
+	const newest = await prisma.attentionItem.findFirst({
+		where: { source: { in: srcs }, billId: { not: null }, observedOn: { lte: now } },
 		orderBy: { observedOn: 'desc' },
 		select: { observedOn: true },
 	});
-	if (!latest) return { source, entries: [] };
-	source.observedOn = isoDay(latest.observedOn);
+	if (!newest) return { sources, legacy, items: [] };
+	const from = new Date(newest.observedOn.getTime() - (TRENDING.windowDays - 1) * DAY);
+	const rows = (await prisma.attentionItem.findMany({
+		where: { source: { in: srcs }, billId: { not: null }, observedOn: { gte: from, lte: newest.observedOn } },
+		select: { source: true, billId: true, rank: true, url: true, outlet: true, via: true, strong: true, observedOn: true, publishedAt: true },
+	})) as SignalRow[];
+	const mvDay = rows.filter((r) => r.source === SRC.mostViewed).reduce<Date | null>((d, r) => (!d || r.observedOn > d ? r.observedOn : d), null);
+	legacy.observedOn = mvDay ? isoDay(mvDay) : null;
 
-	const items = await prisma.attentionItem.findMany({
-		where: { source: MOST_VIEWED_SOURCE, observedOn: latest.observedOn, billId: { not: null } },
-		orderBy: { rank: 'asc' },
-		take: TRENDING_LIMIT,
-		select: { billId: true, rank: true },
-	});
-	const ids = items.map((i) => i.billId!);
-	const now = asOf ?? new Date();
-	const [bills, reportedRows, deadVetoes, myVotes, myFollows, myTopics] = await Promise.all([
+	const groupOf = await companionGroups([...new Set(rows.map((r) => r.billId))]);
+	const top = scoreGroups(rows, (id) => groupOf.get(id) ?? id, mvDay).slice(0, TRENDING.limit);
+	if (!top.length) return { sources, legacy, items: [] };
+
+	// Every member of each group (companions with no signal of their own included), to pick the display bill.
+	const members = new Map<string, string[]>();
+	for (const [id, g] of groupOf) members.set(g, [...(members.get(g) ?? []), id]);
+	const groupIds = (g: ScoredGroup) => [...new Set([...g.billIds, ...(members.get(g.key) ?? [])])];
+	const ids = [...new Set(top.flatMap(groupIds))];
+
+	const [bills, reportedRows, deadVetoes] = await Promise.all([
 		prisma.bill.findMany({
 			where: { id: { in: ids } },
-			select: { id: true, title: true, aiSummary: true, congress: true, billType: true, stage: true, policyArea: true, sponsorBioguideId: true },
+			select: { id: true, title: true, aiSummary: true, congress: true, billType: true, stage: true, policyArea: true, sponsorBioguideId: true, lastActionDate: true },
 		}),
 		prisma.billEvent.findMany({ where: { billId: { in: ids }, type: 'reported', date: { lte: now } }, select: { billId: true }, distinct: ['billId'] }),
 		failedOverrideIds(),
-		reader ? prisma.vote.findMany({ where: { userId: reader.userId, billId: { in: ids } }, select: { billId: true, vote: true } }) : Promise.resolve([]),
-		reader ? prisma.billFollow.findMany({ where: { userId: reader.userId, billId: { in: ids } }, select: { billId: true } }) : Promise.resolve([]),
-		reader ? prisma.userTopic.findMany({ where: { userId: reader.userId }, select: { policyArea: true } }) : Promise.resolve([]),
 	]);
 	const info = new Map(bills.map((b) => [b.id, b]));
 	const reported = new Set(reportedRows.map((r) => r.billId));
 	const overrideFailed = new Set(deadVetoes);
+	const tierFor = (b: (typeof bills)[number]) => (b.congress !== CURRENT_CONGRESS ? null : tierOf(b.stage, b.billType, reported.has(b.id), overrideFailed.has(b.id)));
+	const outletName = new Map(OUTLETS.map((o) => [o.key, o.name]));
+
+	// News links: only verified 'about' links and Politico's exact bill links (ArticleBillLink), behind the flag.
+	const links = TRENDING.showVerifiedLinks
+		? await prisma.articleBillLink.findMany({
+				where: { verdict: 'about', chosenBillId: { in: ids }, OR: [{ publishedAt: { gte: from } }, { publishedAt: null, checkedAt: { gte: from } }] },
+				select: { url: true, outlet: true, publishedAt: true, checkedAt: true, chosenBillId: true },
+				distinct: ['url', 'chosenBillId'],
+		  })
+		: [];
+
+	const items = top.flatMap((g): TrendingItem[] => {
+		const ranked = groupIds(g)
+			.map((id) => info.get(id))
+			.filter((b): b is (typeof bills)[number] => !!b)
+			.sort((a, b) => advancement(b.stage, tierFor(b)) - advancement(a.stage, tierFor(a)) || (b.lastActionDate?.getTime() ?? 0) - (a.lastActionDate?.getTime() ?? 0));
+		if (!ranked.length) return [];
+		// Built field by field so headlines, report text, quotes and evidence never leave the server.
+		const members = new Set(ranked.map((b) => b.id));
+		const dated: { at: Date; c: TrendingCoverage }[] = [
+			...g.rows
+				.filter((r) => r.source === SRC.report)
+				.map((r) => ({ at: r.observedOn, c: { kind: 'report' as const, outlet: GDELT_CHANNELS[r.outlet ?? ''] ?? 'GDELT TV analysis', url: r.url, date: isoDay(r.observedOn) } })),
+			...links
+				.filter((l) => l.chosenBillId && members.has(l.chosenBillId))
+				.map((l) => {
+					const at = l.publishedAt ?? l.checkedAt;
+					return { at, c: { kind: 'news' as const, outlet: outletName.get(l.outlet) ?? l.outlet, url: l.url, date: isoDay(at) } };
+				}),
+		];
+		const seen = new Set<string>();
+		const coverage = dated
+			.sort((x, y) => y.at.getTime() - x.at.getTime())
+			.flatMap(({ c }) => (seen.has(c.url) ? [] : (seen.add(c.url), [c])))
+			.slice(0, TRENDING.coverageMax);
+		const b = ranked[0];
+		return [{ bill: b, tier: tierFor(b), companions: ranked.slice(1).map((c) => c.id), g: { signals: g.signals, score: g.score, lastMention: g.lastMention }, coverage }];
+	});
+	return { sources, legacy, items };
+}
+
+export async function trendingPage(reader: LogReader | null, asOf?: Date): Promise<TrendingPage> {
+	const now = asOf ?? new Date();
+	const { sources, legacy, items } = await trendingNational(asOf);
+	const shownIds = items.map((p) => p.bill.id);
+
+	const [myVotes, myFollows, myTopics] = await Promise.all([
+		reader && shownIds.length ? prisma.vote.findMany({ where: { userId: reader.userId, billId: { in: shownIds } }, select: { billId: true, vote: true } }) : Promise.resolve([]),
+		reader && shownIds.length ? prisma.billFollow.findMany({ where: { userId: reader.userId, billId: { in: shownIds } }, select: { billId: true } }) : Promise.resolve([]),
+		reader ? prisma.userTopic.findMany({ where: { userId: reader.userId }, select: { policyArea: true } }) : Promise.resolve([]),
+	]);
 	const followed = new Set(myFollows.map((f) => f.billId));
 	const topicSet = new Set(myTopics.map((t) => t.policyArea));
 	const mine = new Map(myVotes.map((v) => [v.billId, v.vote]));
-	const signals = reader ? await repSignals(reader, bills.map((b) => ({ billId: b.id, sponsorBioguideId: b.sponsorBioguideId })), now, null) : new Map<string, Map<string, RepSignal>>();
+	const repSig = reader && items.length ? await repSignals(reader, items.map((p) => ({ billId: p.bill.id, sponsorBioguideId: p.bill.sponsorBioguideId })), now, null) : new Map<string, Map<string, RepSignal>>();
 
-	const entries = items.flatMap((it): TrendingEntry[] => {
-		const b = info.get(it.billId!);
-		if (!b) return [];
-		// Pending only in the current Congress, by the same rules as Pertinent / ?pending=true.
-		const tier = b.congress !== CURRENT_CONGRESS ? null : tierOf(b.stage, b.billType, reported.has(b.id), overrideFailed.has(b.id));
-		const perRep = signals.get(b.id);
+	const entries = items.map(({ g, bill: b, tier, companions, coverage }, n): TrendingEntry => {
+		const perRep = repSig.get(b.id);
 		const vote = mine.get(b.id);
 		const myVote = vote === 'yes' || vote === 'Yes' || vote === 'Yea' ? 'Yes' : vote === 'no' || vote === 'No' || vote === 'Nay' ? 'No' : null;
 		const tags: string[] = [];
@@ -591,24 +759,25 @@ export async function trendingPage(reader: LogReader | null, asOf?: Date): Promi
 		if (followed.has(b.id)) tags.unshift('You follow this');
 		else if (b.policyArea && topicSet.has(b.policyArea)) tags.unshift(`You follow ${b.policyArea}`);
 		if (vote) tags.unshift(myVote ? `You voted ${myVote}` : 'You voted');
-		const rank = it.rank ?? 0;
-		return [
-			{
-				billId: b.id,
-				title: b.title,
-				headline: (b.aiSummary as { headline?: string } | null)?.headline ?? null,
-				rank,
-				tier,
-				followed: followed.has(b.id),
-				type: 'mostViewed',
-				line: `#${rank} most viewed on Congress.gov this week.`,
-				whyYou: reader && perRep ? whyYouText(reader, perRep) : null,
-				tags,
-				action: !tier ? 'read' : vote ? 'message' : 'vote',
-				myVote,
-				eventDate: source.observedOn!,
-			},
-		];
+		return {
+			billId: b.id,
+			title: b.title,
+			headline: (b.aiSummary as { headline?: string } | null)?.headline ?? null,
+			rank: n + 1,
+			tier,
+			followed: followed.has(b.id),
+			type: 'mostViewed',
+			line: trendingLine(g.signals),
+			whyYou: reader && perRep ? whyYouText(reader, perRep) : null,
+			tags,
+			action: !tier ? 'read' : vote ? 'message' : 'vote',
+			myVote,
+			eventDate: isoDay(g.lastMention),
+			signals: g.signals,
+			coverage,
+			companions,
+			score: g.score,
+		};
 	});
-	return { source, entries };
+	return { sources, source: legacy, entries };
 }

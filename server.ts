@@ -20,6 +20,10 @@ import { prefsController } from './src/router/prefs.router';
 import { backfillBillEvents } from './src/workers/backfillBillEvents';
 import { congressStart } from './src/services/congress';
 import { hasMostViewedSnapshot, snapshotMostViewed } from './src/services/mostViewed';
+import { gdeltDayComplete, runGdeltReports } from './src/services/gdeltReports';
+import { NEWS_SOURCE, runNewsFeeds } from './src/services/newsFeeds';
+import { warnStaleSources } from './src/services/sourceStatus';
+import { runLinkVerification } from './src/services/linkVerify';
 import prisma from './prisma/prisma';
 
 import locationRoutes from './src/router/location.router';
@@ -199,6 +203,51 @@ async function runMostViewed(why: string) {
 }
 cron.schedule('0 7 * * *', () => runMostViewed('cron'), { timezone: 'America/New_York' });
 void runMostViewed('boot');
+
+// Trending: GDELT's daily TV/C-SPAN analyses (posted ~6:40 AM ET for the previous day). Try at 8 AM ET and
+// retry hourly through noon for any channel still missing; after that, give up for the day (the 7-day
+// window just has a gap). Each run only processes reports not yet stored, so retries never re-bill Claude.
+const etHour = () => Number(new Date().toLocaleString('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }));
+let gdeltRunning = false;
+async function runGdelt(why: string) {
+	if (gdeltRunning) return;
+	gdeltRunning = true;
+	try {
+		if (await gdeltDayComplete()) return;
+		if (why === 'boot' && (etHour() < 8 || etHour() > 12)) return;
+		console.log(`[trending] gdelt reports (${why})`, await runGdeltReports());
+		console.log('[trending] link verification', await runLinkVerification());
+	} catch (err) {
+		console.error('[trending] gdelt reports failed', errSummary(err));
+	} finally {
+		gdeltRunning = false;
+	}
+}
+cron.schedule('0 8-12 * * *', () => runGdelt('cron'), { timezone: 'America/New_York' });
+void runGdelt('boot');
+
+// Trending: free outlets' RSS feeds, twice a day (sequential, crawl delays respected; ~1 min per run).
+let newsRunning = false;
+async function runNews(why: string) {
+	if (newsRunning) return;
+	newsRunning = true;
+	try {
+		if (why === 'boot') {
+			const last = await prisma.sourceStatus.findFirst({ where: { name: { startsWith: `${NEWS_SOURCE}:` } }, orderBy: { lastAttemptAt: 'desc' } });
+			if (last?.lastAttemptAt && Date.now() - last.lastAttemptAt.getTime() < 6 * 3600_000) return;
+		}
+		console.log(`[trending] news feeds (${why})`, await runNewsFeeds());
+		console.log('[trending] link verification', await runLinkVerification());
+	} catch (err) {
+		console.error('[trending] news feeds failed', errSummary(err));
+	} finally {
+		newsRunning = false;
+	}
+}
+cron.schedule('0 7,17 * * *', () => runNews('cron'), { timezone: 'America/New_York' });
+void runNews('boot');
+// The most-viewed job has its own status; warn daily if it (or anything else) has gone 3+ days without a success.
+cron.schedule('30 12 * * *', () => void warnStaleSources('').catch(() => {}), { timezone: 'America/New_York' });
 
 // First boot after deploy: the Wire has no sources until the 09:30 sync, so
 // seed it now in the background (never blocks listen).

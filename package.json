@@ -24,7 +24,10 @@
 		"wire:sync": "npm run build && node dist/src/workers/wireSync.js",
 		"wire:sync:dev": "ts-node src/workers/wireSync.ts",
 		"wire:ingest": "npm run build && node dist/src/workers/wireIngest.js",
-		"wire:ingest:dev": "ts-node src/workers/wireIngest.ts"
+		"wire:ingest:dev": "ts-node src/workers/wireIngest.ts",
+		"backfill:gdelt": "ts-node src/workers/backfillGdeltReports.ts",
+		"aliases:review": "ts-node src/workers/reviewAliases.ts",
+		"links:review": "ts-node src/workers/linkReview.ts"
 	},
 	"keywords": [],
 	"author": "",
@@ -64,6 +67,7 @@
 		"node-fetch": "^2.7.0",
 		"nodemon": "^3.1.10",
 		"openai": "^7.62.0",
+		"pdf-parse": "^2.4.5",
 		"tsconfig-paths": "^4.2.0",
 		"zod": "^4.6.7",
 		"zod-express-middleware": "^0.1.1"

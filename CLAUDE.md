@@ -16,7 +16,7 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 ## Layout
 - `server.ts` — app setup (CORS, cookies, routers), the `/api/roll-call` XML proxy, all cron jobs, and first-boot backfills
 - `src/router/` — one file per area: auth, bill, vote, rep, contact, wire, log, prefs, location; `external/` proxies (5Calls, translate)
-- `src/services/` — business logic and external clients: congress.gov, FEC/donors, district resolution, AI summaries, email, Turnstile, most-viewed (trending), privacy
+- `src/services/` — business logic and external clients: congress.gov, FEC/donors, district resolution, AI summaries, email, Turnstile, privacy, and Trending (most-viewed, GDELT reports, news feeds, `billMatch`, `trending` scoring)
 - `src/ingestion/` — fetch → normalize → upsert pipeline for bills, members and roll calls
 - `src/workers/` — scheduled or manual jobs (daily ingest, backfills, delegation reconcile, Wire sync/ingest)
 - `src/wire/` — "the Wire" social feed (Bluesky + YouTube RSS sources)
@@ -26,6 +26,9 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 
 ## Scheduled jobs (America/New_York, in `server.ts`)
 - 07:00 most-viewed snapshot (also on boot if today's is missing)
+- 07:00 and 17:00 news feeds (Trending; free outlets only, crawl delays respected; also on boot if none ran in 6 h), then related-bills refresh (CRS, weekly per bill) and news-link verification
+- 08:00–12:00 hourly GDELT reports for yesterday (Trending; only missing channels, so retries never re-bill Claude; gives up after noon), then related-bills refresh (CRS, weekly per bill) and news-link verification
+- 12:30 stale-source warning (any Trending source with no success in 3 days)
 - 08:00 daily bill ingest → member ingest → roll-call vote sync → delegation reconcile (each step independent)
 - Hourly at :15 Wire ingest; 09:30 Wire source sync
 - Each job has an in-process overlap guard. Add one to any new job.
@@ -38,7 +41,9 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - CORS allows `CLIENT_ORIGIN` and its `www.` variant, with credentials.
 
 ## Code style
+Trending: nothing quoted on the site, ever. Report text, AI quotes and news headlines are stored for review and never served; `/log?tab=trending` returns outlet + link only.
+
 Tabs, single quotes, print width 120. Comments explain *why*. Add a Prisma migration for every schema change. Never edit an applied migration.
 
 ## Env (names only, see `.env`)
-`DATABASE_URL`, `JWT_SECRET`, `CLIENT_ORIGIN`, `APP_ORIGIN`, `CONGRESS_GOV_API_KEY`, `CURRENT_CONGRESS`, `FEC_API_KEY`, `FIVECALLS_API_KEY`, `YOUTUBE_API_KEY`, `ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`, `TURNSTILE_SECRET_KEY`, `PORT`
+`DATABASE_URL`, `JWT_SECRET`, `CLIENT_ORIGIN`, `APP_ORIGIN`, `CONGRESS_GOV_API_KEY`, `CURRENT_CONGRESS`, `FEC_API_KEY`, `FIVECALLS_API_KEY`, `YOUTUBE_API_KEY`, `ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`, `TURNSTILE_SECRET_KEY`, `PORT`, `TRENDING_SHOW_VERIFIED_LINKS` (default off: serve verified news links in Trending only after `npm run links:review` has been hand-checked)

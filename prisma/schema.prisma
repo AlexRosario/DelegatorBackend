@@ -151,6 +151,8 @@ model Bill {
   followers       BillFollow[]
   attention       AttentionItem[]
   titles          BillTitle[]
+  reportRefs      GdeltReportRef[]
+  aliases         BillAlias[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -469,24 +471,111 @@ model BillFollow {
   @@unique([userId, billId])
 }
 
-// Outside attention on a bill, one row per bill per source per day (Trending tab).
+// Outside attention on a bill (Trending tab), one row per bill per source item:
 // Sources: 'congressMostViewed' (congress.gov weekly most-viewed RSS, fetched
 // daily); news and discourse later. billId is null when the source names a bill
 // we don't have (e.g. an older Congress); those rows are kept but not shown.
+//  - congressMostViewed: one row per listed bill per daily snapshot (rank = list position, url = congress.gov page).
+//  - gdeltReport: one row per bill per GDELT daily report (outlet = channel code, url = the report PDF).
+//  - newsFeed: one row per bill per news article (outlet = outlet key, url = the article).
+// Nothing quoted on the site: `headline` is stored for review/debugging and never served; Trending shows links only.
 model AttentionItem {
-  id         Int      @id @default(autoincrement())
-  source     String
-  billId     String?
-  rank       Int?
-  url        String
-  headline   String?
-  observedOn DateTime @db.Date
-  createdAt  DateTime @default(now())
+  id          Int       @id @default(autoincrement())
+  source      String
+  billId      String?
+  rank        Int?
+  url         String
+  headline    String?
+  outlet      String?
+  via         String? // how the bill was matched: number | link | title | alias | shortlist
+  strong      Boolean? // newsFeed: exact link, bill number, or name in the headline (shown as a link); else score-only
+  observedOn  DateTime  @db.Date // ET day: snapshot day, report day, or article day
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
 
   bill Bill? @relation(fields: [billId], references: [id], onDelete: Cascade)
 
-  @@unique([source, billId, observedOn])
+  @@unique([source, billId, observedOn, url])
   @@index([source, observedOn])
+  @@index([observedOn])
+}
+
+// A GDELT "Today's Trends On Capitol Hill" / "Today's Media Trends" report we processed.
+// text is the extracted PDF text, kept for quote verification and re-matching. Internal only:
+// never served (nothing quoted on the site; we link to the PDF and credit GDELT).
+model GdeltReport {
+  id           Int      @id @default(autoincrement())
+  reportDate   DateTime @db.Date // the day the report covers (the file's YYYYMMDD)
+  channel      String // TODAYSTRENDSONCAPITOLHILL | CNN | FOXNEWS | MSNOW
+  url          String
+  text         String
+  model        String
+  inputTokens  Int
+  outputTokens Int
+  costUsd      Float
+  fetchedAt    DateTime @default(now())
+
+  refs   GdeltReportRef[]
+  themes GdeltReportTheme[]
+
+  @@unique([reportDate, channel])
+}
+
+// One legislation reference the AI extracted from a report. quote is verified to be in the report text.
+model GdeltReportRef {
+  id              Int     @id @default(autoincrement())
+  reportId        Int
+  text            String // the reference as written
+  kind            String // number | officialName | everydayName | description
+  quote           String // internal only, never served
+  billId          String?
+  via             String // number | title | alias | shortlist | unresolved
+  suggestedBillId String? // shortlist pick that wasn't accepted (kept for alias proposals)
+
+  report GdeltReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  bill   Bill?       @relation(fields: [billId], references: [id], onDelete: SetNull)
+
+  @@index([reportId])
+  @@index([billId])
+}
+
+// Report themes, stored for a later feature. Not served.
+model GdeltReportTheme {
+  id       Int    @id @default(autoincrement())
+  reportId Int
+  name     String
+  quote    String
+
+  report GdeltReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+}
+
+// Everyday names for bills ("NDAA", "BAAJA"). Only approved aliases match.
+// source 'manual' (hand-entered) or 'proposed' (an unresolved name seen in ≥2 reports in a week).
+// Review with `npm run aliases:review`.
+model BillAlias {
+  id        Int      @id @default(autoincrement())
+  alias     String
+  aliasKey  String // normalized alias (lowercase words), what matching compares
+  billId    String?
+  approved  Boolean  @default(false)
+  source    String
+  createdAt DateTime @default(now())
+
+  bill Bill? @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@unique([aliasKey, billId])
+  @@index([approved])
+}
+
+// Last success/failure per data source (congressMostViewed, gdeltReport:<CHANNEL>, newsFeed:<outlet>).
+model SourceStatus {
+  name          String    @id
+  lastSuccessAt DateTime?
+  lastAttemptAt DateTime?
+  lastError     String?
+  updatedAt     DateTime  @updatedAt
 }
 
 // A bill's short and popular titles ("SAVE Act", "One Big Beautiful Bill Act")
@@ -499,4 +588,54 @@ model BillTitle {
   bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
 
   @@unique([billId, title])
+}
+
+// Every news feed item we fetched (Trending's 7-day article pool). Title and text are stored for
+// matching and link verification only and never served. Pruned after ~8 days.
+model NewsArticle {
+  url           String    @id
+  outlet        String
+  title         String
+  feedText      String // feed body or summary
+  publishedAt   DateTime?
+  firstSeenAt   DateTime  @default(now())
+  pageText      String? // article page text, fetched once when the feed lacks text and robots.txt allows
+  pageStatus    String? // ok | robots | short | http_<code> | error | off
+  pageFetchedAt DateTime?
+
+  @@index([publishedAt])
+  @@index([firstSeenAt])
+}
+
+// Is this article about this bill? One row per (article, candidate bill), negatives included, so a pair is
+// never re-checked. method 'politicoLink' (Politico's exact bill link) or 'verified' (identifier in the text
+// + Haiku verdict + evidence sentence found in the text). Only verdict 'about' is ever shown as a link.
+model ArticleBillLink {
+  id           Int       @id @default(autoincrement())
+  url          String
+  billId       String // the candidate bill searched for
+  outlet       String
+  publishedAt  DateTime?
+  method       String // politicoLink | verified
+  verdict      String // about | passing | unrelated | cantTell | noText | noIdentifier
+  chosenBillId String? // the bill the article is about (from the candidate set), when verdict is 'about'
+  candidates   String[] // the candidate set given to the model
+  identifier   String? // the exact identifier found in code (number, title or alias)
+  evidence     String? // verbatim supporting sentence: internal only, never served
+  costUsd      Float     @default(0)
+  checkedAt    DateTime  @default(now())
+
+  @@unique([url, billId])
+  @@index([chosenBillId, verdict])
+  @@index([checkedAt])
+}
+
+// congress.gov related bills (relationships assigned by CRS), cached per bill for companion grouping:
+// bills group only when their short titles match AND CRS relates them (or by the NDAA fiscal-year rule).
+// Fetched on demand for Trending and link-check candidates only, refreshed weekly (see relatedBills.ts).
+model RelatedBills {
+  billId    String   @id
+  related   String[] // related bill ids, any CRS relationship type
+  identical String[] // the subset CRS marks "Identical bill"
+  fetchedAt DateTime
 }

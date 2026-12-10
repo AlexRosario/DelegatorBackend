@@ -160,6 +160,11 @@ export async function getBillTitles(p: BillRef): Promise<any[]> {
 	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/titles`, (d) => d.titles);
 }
 
+/** Related bills with CRS relationship details ([{ congress, type, number, relationshipDetails: [{ type }] }]). */
+export async function getBillRelated(p: BillRef): Promise<any[]> {
+	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/relatedbills`, (d) => d.relatedBills);
+}
+
 export async function getBillActions(p: BillRef): Promise<any[]> {
 	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/actions`, (d) => d.actions);
 }

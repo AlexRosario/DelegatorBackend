@@ -8,6 +8,9 @@
  * and a redacted message for non-Prisma errors, plus a few stack frames (file
  * paths only) for debugging.
  */
+/** errSummary without stack frames: short enough for a status column or a one-line run summary. */
+export const errBrief = (err: unknown) => errSummary(err).split(' | ')[0];
+
 export function errSummary(err: unknown): string {
 	if (!(err instanceof Error)) return `non-Error thrown (${typeof err})`;
 	const e = err as Error & { code?: unknown; meta?: Record<string, unknown>; status?: unknown; cause?: unknown };

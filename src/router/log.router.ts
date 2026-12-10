@@ -16,9 +16,12 @@ const logController = Router();
  *  - pertinent: every pending bill in the current Congress, ranked by stage.
  *    &limit=1..50 (default 20) &cursor=<nextCursor from the previous page>
  *    → { tab, generatedAt, entries: PendingEntry[], nextCursor: string | null }
- *  - trending: the latest congress.gov most-viewed snapshot, rank order, same for everyone.
- *    → { tab, generatedAt, source: { name, url, observedOn | null }, entries: TrendingEntry[] (≤10), nextCursor: null }
- *    No snapshot yet → entries: [] and source.observedOn: null.
+ *  - trending: one combined list, same for everyone: congress.gov most viewed + GDELT daily TV/C-SPAN
+ *    analyses + free outlets' news feeds, scored over 7 days, companion bills grouped (see trending.ts).
+ *    → { tab, generatedAt, sources: [{ name, url, lastSuccessOn, stale }], source (deprecated: congress.gov only),
+ *        entries: TrendingEntry[] (≤20), nextCursor: null }
+ *    Links only: entries carry outlet + url coverage, never headlines or quotes. If every source is stale,
+ *    the last good list is returned with stale flags set.
  *
  * Dev only: ?asOf=YYYY-MM-DD builds the log as of the end of that day (UTC),
  * bypassing the national cache (trending: the latest snapshot on or before that
@@ -74,8 +77,8 @@ logController.get('/log', async (req, res) => {
 		return res.json({ tab, generatedAt: build.generatedAt, entries, nextCursor });
 	}
 
-	const { source, entries } = await trendingPage(reader, asOfDate);
-	return res.json({ tab, generatedAt: (asOfDate ?? new Date()).toISOString(), source, entries, nextCursor: null });
+	const { sources, source, entries } = await trendingPage(reader, asOfDate);
+	return res.json({ tab, generatedAt: (asOfDate ?? new Date()).toISOString(), sources, source, entries, nextCursor: null });
 });
 
 export { logController };
