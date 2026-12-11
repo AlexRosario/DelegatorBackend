@@ -72,6 +72,19 @@ prefsController.get('/me/follows', authenticate, async (req, res) => {
 	res.json({ billIds: rows.map((r) => r.billId) });
 });
 
+// GET /me/contacts → { contacts: { billId, bioguideId }[] }: which reps the caller has messaged about which
+// bill (distinct pairs). For Pending Actions. Never the message body, delivery method or dates.
+prefsController.get('/me/contacts', authenticate, async (req, res) => {
+	const rows = await prisma.contactMessage.findMany({
+		where: { userId: req.user!.id },
+		select: { billId: true, bioguideId: true },
+		distinct: ['billId', 'bioguideId'],
+		orderBy: [{ billId: 'asc' }, { bioguideId: 'asc' }],
+	});
+	res.setHeader('Cache-Control', 'private, no-store');
+	res.json({ contacts: rows });
+});
+
 // POST /bills/:id/follow → 204 (idempotent; 404 for an unknown bill)
 prefsController.post('/bills/:id/follow', authenticate, async (req, res) => {
 	const billId = req.params.id;
