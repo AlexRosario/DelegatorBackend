@@ -10,7 +10,7 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - `npm run build` — `tsc && prisma generate` (use this to typecheck)
 - `npm start` — runs `prisma migrate deploy`, then `dist/server.js` (production)
 - `npm run migrate:dev` — create and apply a migration locally
-- Workers you can run by hand: `ingest:bills[:dev]`, `ingest:members[:dev]`, `ingest:backfill`, `reconcile:delegations`, `wire:sync[:dev]`, `wire:ingest[:dev]`, `backfill:rollcalls`, `backfill:titles`
+- Workers you can run by hand: `ingest:bills[:dev]`, `ingest:members[:dev]`, `ingest:backfill`, `reconcile:delegations`, `wire:sync[:dev]`, `wire:ingest[:dev]`, `backfill:rollcalls`, `backfill:titles`, `backfill:gdelt`, `backfill:gdelt:shows` (one-time: broadcasts for reports stored before 2026-12-11)
 - No test suite.
 
 ## Layout
@@ -41,7 +41,7 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - CORS allows `CLIENT_ORIGIN` and its `www.` variant, with credentials.
 
 ## Code style
-Trending: nothing quoted on the site, ever. Report text, AI quotes and news headlines are stored for review and never served; `/log?tab=trending` returns outlet + link only.
+Trending: nothing quoted on the site, ever. Report text, AI quotes and news headlines are stored for review and never served; `/log?tab=trending` returns outlet + article link, or channel + show + air date for TV (plain text, never a video or GDELT PDF link), only.
 
 Tabs, single quotes, print width 120. Comments explain *why*. Add a Prisma migration for every schema change. Never edit an applied migration.
 

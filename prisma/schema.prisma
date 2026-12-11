@@ -531,6 +531,8 @@ model GdeltReportRef {
   billId          String?
   via             String // number | title | alias | shortlist | unresolved
   suggestedBillId String? // shortlist pick that wasn't accepted (kept for alias proposals)
+  showId          String? // Internet Archive TV show ID of the one broadcast linked on the quote (null: none or several)
+  showMatch       String? // one | none | multiple | notFound (null: not checked yet)
 
   report GdeltReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
   bill   Bill?       @relation(fields: [billId], references: [id], onDelete: SetNull)

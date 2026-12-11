@@ -1,6 +1,7 @@
 import { callJson, DAILY_BUDGET_USD, TRENDING_MODEL as MODEL, trendingSpentToday } from './claudeJson';
 import prisma from '../../prisma/prisma';
 import { loadMatchIndex, MatchIndex, resolveRef, verifyQuote } from './billMatch';
+import { pdfLinkedWords, showForQuote } from './pdfLinks';
 import { CURRENT_CONGRESS } from './congress';
 import { etToday, MOST_VIEWED_SOURCE } from './mostViewed';
 import { pdfToText } from './pdfText';
@@ -119,7 +120,8 @@ async function processReport(day: Date, channel: string, idx: MatchIndex, shortl
 	const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (DelegatorBackend)' }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 	if (res.status === 404 || res.status === 403) throw new NotPosted(`HTTP ${res.status} (not posted yet?)`);
 	if (!res.ok) throw new Error(`HTTP ${res.status}`);
-	const text = await pdfToText(new Uint8Array(await res.arrayBuffer()));
+	const pdf = new Uint8Array(await res.arrayBuffer());
+	const text = await pdfToText(pdf.slice());
 	if (text.length < 500) throw new Error(`PDF text too short (${text.length} chars)`);
 
 	const ex = await callJson<ExtractOut>(EXTRACT_SYSTEM, `<report name="${ymd(day)}.${channel}">\n${text}\n</report>`, EXTRACT_SCHEMA, 32_000);
@@ -151,6 +153,10 @@ async function processReport(day: Date, channel: string, idx: MatchIndex, shortl
 		}
 	}
 
+	// The broadcast each matched reference was cited to (shown as channel + show + date, never linked).
+	const words = await pdfLinkedWords(pdf).catch((err) => (console.warn(`[gdelt] ${channel} link positions unreadable: ${errBrief(err)}`), null));
+	const shows = new Map(refs.map((r) => [r, r.billId && words ? showForQuote(words, r.quote) : { showId: null, match: null }]));
+
 	const matched = new Map<string, string>(); // billId → via of its first mention
 	for (const r of refs) if (r.billId && !matched.has(r.billId)) matched.set(r.billId, r.via);
 
@@ -165,7 +171,18 @@ async function processReport(day: Date, channel: string, idx: MatchIndex, shortl
 				inputTokens: usage.input,
 				outputTokens: usage.output,
 				costUsd: usage.cost,
-				refs: { create: refs.map((r) => ({ text: r.text, kind: r.kind, quote: r.quote, billId: r.billId, via: r.via, suggestedBillId: r.suggestedBillId })) },
+				refs: {
+					create: refs.map((r) => ({
+						text: r.text,
+						kind: r.kind,
+						quote: r.quote,
+						billId: r.billId,
+						via: r.via,
+						suggestedBillId: r.suggestedBillId,
+						showId: shows.get(r)?.showId ?? null,
+						showMatch: shows.get(r)?.match ?? null,
+					})),
+				},
 				themes: { create: themes.map((t) => ({ name: t.name, quote: t.quote })) },
 			},
 		}),

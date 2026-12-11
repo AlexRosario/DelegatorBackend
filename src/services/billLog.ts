@@ -7,6 +7,7 @@ import { failedOverrideIds } from './vetoes';
 import { MOST_VIEWED_PAGE_URL, MOST_VIEWED_SOURCE } from './mostViewed';
 import { GDELT_CHANNELS, GDELT_HOME_URL, GDELT_SOURCE } from './gdeltReports';
 import { NEWS_SOURCE, OUTLETS } from './newsFeeds';
+import { parseShowId } from './pdfLinks';
 import { STALE_AFTER_MS } from './sourceStatus';
 import { companionKey, ScoredGroup, scoreGroups, SignalRow, Signals, SRC, TRENDING, trendingLine } from './trending';
 
@@ -514,13 +515,26 @@ function whyYouText(reader: LogReader, perRep: Map<string, RepSignal>): string {
 
 // ---------- Trending: outside attention (most viewed + GDELT reports + news), see trending.ts ----------
 
-/** Links only: nothing quoted on the site, ever (no headlines, report text or quotes). */
-export type TrendingCoverage = {
-	kind: 'report' | 'news';
-	outlet: string; // "GDELT TV analysis: CNN", "Politico"…
-	url: string; // report PDF or article
-	date: string; // YYYY-MM-DD
-};
+/**
+ * Nothing quoted on the site, ever (no headlines, report text or quotes). GDELT report PDFs are never linked
+ * (they count in signals.reports only). Two kinds:
+ *  - news: an outlet's article, as a link.
+ *  - broadcast: the TV broadcast a GDELT report cites for the bill, as plain text (no video link). Only when the
+ *    report's cited sentence carries exactly one broadcast link (see pdfLinks.ts).
+ */
+export type TrendingCoverage =
+	| {
+			kind: 'news';
+			outlet: string; // "Politico", "Roll Call"…
+			url: string; // the article
+			date: string; // YYYY-MM-DD
+	  }
+	| {
+			kind: 'broadcast';
+			outlet: string; // "CNN", "C-SPAN"…
+			show: string; // "The Lead with Jake Tapper"
+			date: string; // YYYY-MM-DD, air date in ET
+	  };
 
 export type TrendingEntry = {
 	billId: string; // the group's most advanced bill
@@ -702,6 +716,18 @@ async function buildTrendingNational(now: Date): Promise<TrendingNational> {
 				distinct: ['url', 'chosenBillId'],
 		  })
 		: [];
+	// On-air mentions: GDELT references cited to exactly one broadcast, same flag (hand-checked in links:review).
+	const broadcasts = TRENDING.showVerifiedLinks
+		? (
+				await prisma.gdeltReportRef.findMany({
+					where: { billId: { in: ids }, showMatch: 'one', showId: { not: null }, report: { reportDate: { gte: from } } },
+					select: { billId: true, showId: true },
+				})
+		  ).flatMap((r) => {
+				const s = parseShowId(r.showId!);
+				return s ? [{ billId: r.billId!, ...s }] : [];
+		  })
+		: [];
 
 	const items = top.flatMap((g): TrendingItem[] => {
 		const ranked = groupIds(g)
@@ -712,20 +738,24 @@ async function buildTrendingNational(now: Date): Promise<TrendingNational> {
 		// Built field by field so headlines, report text, quotes and evidence never leave the server.
 		const members = new Set(ranked.map((b) => b.id));
 		const dated: { at: Date; c: TrendingCoverage }[] = [
-			...g.rows
-				.filter((r) => r.source === SRC.report)
-				.map((r) => ({ at: r.observedOn, c: { kind: 'report' as const, outlet: GDELT_CHANNELS[r.outlet ?? ''] ?? 'GDELT TV analysis', url: r.url, date: isoDay(r.observedOn) } })),
+			// GDELT reports count toward the score (signals.reports) but their PDFs are never linked: coverage is
+			// only links to the article itself. GDELT is credited once, in `sources`.
 			...links
 				.filter((l) => l.chosenBillId && members.has(l.chosenBillId))
 				.map((l) => {
 					const at = l.publishedAt ?? l.checkedAt;
 					return { at, c: { kind: 'news' as const, outlet: outletName.get(l.outlet) ?? l.outlet, url: l.url, date: isoDay(at) } };
 				}),
+			...broadcasts
+				.filter((s) => members.has(s.billId))
+				.map((s) => ({ at: s.airedAt, c: { kind: 'broadcast' as const, outlet: s.outlet, show: s.show, date: s.date } })),
 		];
+		// One entry per article, and per broadcast (outlet + show + air date).
 		const seen = new Set<string>();
+		const key = (c: TrendingCoverage) => (c.kind === 'news' ? c.url : `${c.outlet}|${c.show}|${c.date}`);
 		const coverage = dated
 			.sort((x, y) => y.at.getTime() - x.at.getTime())
-			.flatMap(({ c }) => (seen.has(c.url) ? [] : (seen.add(c.url), [c])))
+			.flatMap(({ c }) => (seen.has(key(c)) ? [] : (seen.add(key(c)), [c])))
 			.slice(0, TRENDING.coverageMax);
 		const b = ranked[0];
 		return [{ bill: b, tier: tierFor(b), companions: ranked.slice(1).map((c) => c.id), g: { signals: g.signals, score: g.score, lastMention: g.lastMention }, coverage }];
