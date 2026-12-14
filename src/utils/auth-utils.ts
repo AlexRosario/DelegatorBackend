@@ -75,3 +75,10 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
 	req.user = userFromJwt;
 	next();
 };
+
+/** After `authenticate`: only accounts with a confirmed email may act (votes, comments). Since code-based
+ *  signup every new account is verified; this guards older accounts. */
+export const requireVerified = (req: Request, res: Response, next: NextFunction) => {
+	if (!req.user?.emailVerified) return res.status(403).json({ message: 'email_unverified' });
+	next();
+};

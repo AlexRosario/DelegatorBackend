@@ -1,14 +1,16 @@
 import { Router } from 'express';
 import 'express-async-errors';
 import crypto from 'crypto';
-import { loginSchema, registerSchema } from '../zodSchema';
+import { loginSchema, registerResendSchema, registerSchema, registerVerifySchema } from '../zodSchema';
+import { Prisma } from '@prisma/client';
 import { encryptPassword } from '../utils/auth-utils';
 import { validateRequest } from 'zod-express-middleware';
 import bcrypt from 'bcrypt';
 import { authenticate, generateAccessToken, createUnsecuredInfo, SESSION_COOKIE_OPTIONS } from '../utils/auth-utils';
 import prisma from '../../prisma/prisma';
 import { resolveDelegation } from '../services/districtResolver';
-import { sendVerificationEmail } from '../services/emailProvider';
+import { sendSignupCode } from '../services/emailProvider';
+import { deleteUserData } from '../services/accounts';
 import { verifyTurnstile } from '../services/turnstile';
 import { rateLimit } from '../utils/rateLimit';
 import { errSummary } from '../utils/safeError';
@@ -21,7 +23,34 @@ const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 11);
 // Per IP: 5 successful signups per hour; 20 failed logins per 15 minutes.
 const signupLimit = rateLimit({ max: 5, windowMs: 60 * 60_000, message: 'too_many_signups', counts: (s) => s === 201 });
 const loginLimit = rateLimit({ max: 20, windowMs: 15 * 60_000, message: 'too_many_logins', counts: (s) => s >= 400 && s < 500 });
+// Per IP: 20 failed code checks per 15 minutes (on top of 5 per signup); 10 resent codes per hour.
+const verifyLimit = rateLimit({ max: 20, windowMs: 15 * 60_000, message: 'rate_limited', counts: (s) => s >= 400 && s < 500 });
+const resendLimit = rateLimit({ max: 10, windowMs: 60 * 60_000, message: 'rate_limited', counts: (s) => s === 200 });
 
+const CODE_TTL_MS = 15 * 60_000;
+const MAX_ATTEMPTS = 5; // wrong codes per code sent
+const MAX_SENDS = 6; // the first email plus 5 resends
+const RESEND_GAP_MS = 60_000;
+const MAX_PENDING_MS = 60 * 60_000; // resends never keep a pending signup past this
+
+const newCode = () => String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+// Keyed with the server secret and bound to the signup, so a leaked table doesn't give codes away
+// (a bare hash of 6 digits is trivially reversed).
+const hashCode = (pendingId: string, code: string) =>
+	crypto.createHmac('sha256', process.env.JWT_SECRET as string).update(`${pendingId}:${code}`).digest('hex');
+const isUniqueViolation = (err: unknown) => err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
+const usernameConflict = (res: import('express').Response, username: string) =>
+	res.status(409).json({ message: `Username ${username} already exists. Pick another username` });
+
+/** Delete expired pending signups (they hold address and email). Run on a schedule from server.ts. */
+export const purgeExpiredSignups = () => prisma.pendingSignup.deleteMany({ where: { expiresAt: { lte: new Date() } } });
+
+/**
+ * Signup is two steps, and no User exists until the email is confirmed:
+ *  1. POST /auth/register runs every check, stores a PendingSignup and emails a 6-digit code.
+ *  2. POST /auth/register/verify turns the pending row into a verified User and signs them in.
+ * Pending rows hold address and email, so they expire after 15 minutes and are deleted on a schedule.
+ */
 authController.post('/auth/register', signupLimit, validateRequest(registerSchema), async (req, res) => {
 	const { email, username, password, address, ageConfirmed, turnstileToken } = req.body;
 
@@ -38,15 +67,15 @@ authController.post('/auth/register', signupLimit, validateRequest(registerSchem
 	if (existing) {
 		return res.status(409).json({ message: 'Account with that email already exists in record' });
 	}
-
-	const existingUsername = await prisma.user.findUnique({
-		where: { username },
-	});
-	if (existingUsername) {
-		return res.status(409).json({
-			message: `Username ${username} already exists. Pick another username`,
-		});
-	}
+	// A live pending signup holds its username, so two people can't race for one. The same email signing up
+	// again replaces its own pending row (a retry, or a fixed typo in the username) below.
+	const usernameTaken =
+		(await prisma.user.findUnique({ where: { username }, select: { id: true } })) ||
+		(await prisma.pendingSignup.findFirst({
+			where: { username, email: { not: email }, expiresAt: { gt: new Date() } },
+			select: { id: true },
+		}));
+	if (usernameTaken) return usernameConflict(res, username);
 
 	// Server-side delegation resolution: Census district + our roster is the
 	// single source of truth (the frontend pre-validates the address against
@@ -54,70 +83,148 @@ authController.post('/auth/register', signupLimit, validateRequest(registerSchem
 	// failure — the nightly reconcile worker retries those).
 	const delegation = await resolveDelegation(address);
 	const memberIds = delegation?.memberIds ?? [];
-	const verificationSource = delegation && memberIds.length > 0 ? 'census+roster' : 'unresolved';
+	const now = new Date();
 
-	const emailVerifyToken = crypto.randomBytes(32).toString('hex');
-
-	const newUser = await prisma.user.create({
-		data: {
-			email,
-			username,
-			passwordHash: await encryptPassword(password),
-			street: address.street,
-			city: address.city,
-			state: address.state,
-			zipcode: address.zipcode,
-			district: delegation?.resolution.district ?? null,
-			derivedState: delegation?.resolution.state ?? null,
-			delegationVerifiedAt: delegation ? new Date() : null,
-			verificationSource,
-			attestedAt: new Date(), // schema requires attest === true to reach here
-			ageConfirmedAt: new Date(), // ageConfirmed === true checked above
-			emailVerifyToken,
-			members: {
-				connect: memberIds.map((id: string) => ({ id })),
-			},
-			// Open a rep-history span for each, so "My past reps" works later.
-			repTerms: {
-				create: memberIds.map((memberId: string) => ({ memberId, startedAt: new Date() })),
-			},
-		},
-	});
-	if (!newUser) {
-		return res.status(500).json({ message: 'User creation failed' });
-	}
-	if (verificationSource === 'unresolved') {
-		console.warn(`[register] Census resolution failed for user id=${newUser.id}; delegation deferred to reconcile`);
-	}
-
-	// Fire-and-forget: a failed email must not fail the signup.
-	sendVerificationEmail(email, emailVerifyToken).catch((err) =>
-		console.error('Verification email failed:', errSummary(err))
-	);
-
-	return res.status(201).json({
-		message: 'User created successfully',
-		userId: newUser.id,
+	const id = crypto.randomBytes(16).toString('hex');
+	const code = newCode();
+	const data = {
+		id,
+		email,
+		username,
+		passwordHash: await encryptPassword(password),
+		street: address.street,
+		city: address.city,
+		state: address.state,
+		zipcode: address.zipcode,
 		district: delegation?.resolution.district ?? null,
-		state: delegation?.resolution.state ?? null,
-		matchedAddress: delegation?.resolution.matchedAddress ?? null,
-		verificationSource,
-	});
+		derivedState: delegation?.resolution.state ?? null,
+		delegationVerifiedAt: delegation ? now : null,
+		verificationSource: delegation && memberIds.length > 0 ? 'census+roster' : 'unresolved',
+		memberIds,
+		attestedAt: now, // schema requires attest === true to reach here
+		ageConfirmedAt: now, // ageConfirmed === true checked above
+		codeHash: hashCode(id, code),
+		lastSentAt: now,
+		expiresAt: new Date(now.getTime() + CODE_TTL_MS),
+	};
+	try {
+		await prisma.$transaction([
+			// This email's earlier attempt, and any expired row still holding the username.
+			prisma.pendingSignup.deleteMany({ where: { OR: [{ email }, { username, expiresAt: { lte: now } }] } }),
+			prisma.pendingSignup.create({ data }),
+		]);
+	} catch (err) {
+		if (isUniqueViolation(err)) return usernameConflict(res, username); // lost a race for the username
+		throw err;
+	}
+
+	// The code is the only way in, so a failed send fails the signup (and leaves nothing behind).
+	try {
+		await sendSignupCode(email, code);
+	} catch (err) {
+		console.error('[register] signup code email failed:', errSummary(err));
+		await prisma.pendingSignup.deleteMany({ where: { id } });
+		return res.status(502).json({ message: 'email_failed' });
+	}
+	return res.status(201).json({ pendingId: id, expiresAt: data.expiresAt });
 });
 
-// Email verification link target (from the signup email).
-authController.get('/auth/verify-email', async (req, res) => {
-	const token = String(req.query.token ?? '');
-	if (!token) return res.status(400).send('Missing token');
-
-	const user = await prisma.user.findFirst({ where: { emailVerifyToken: token } });
-	if (!user) return res.status(400).send('Invalid or already-used verification link');
-
-	await prisma.user.update({
-		where: { id: user.id },
-		data: { emailVerified: true, emailVerifyToken: null },
+// POST /auth/register/verify { pendingId, code } → creates the verified User and signs them in.
+authController.post('/auth/register/verify', verifyLimit, validateRequest(registerVerifySchema), async (req, res) => {
+	const { pendingId, code } = req.body as { pendingId: string; code: string };
+	const now = new Date();
+	// Use up an attempt before comparing, atomically, so parallel guesses can't exceed the limit.
+	const reserved = await prisma.pendingSignup.updateMany({
+		where: { id: pendingId, expiresAt: { gt: now }, attempts: { lt: MAX_ATTEMPTS } },
+		data: { attempts: { increment: 1 } },
 	});
-	return res.send('Email verified — you can close this tab and return to Delegator.');
+	const pending = await prisma.pendingSignup.findUnique({ where: { id: pendingId } });
+	if (!pending || pending.expiresAt <= now) return res.status(410).json({ message: 'expired' });
+	if (!reserved.count) return res.status(429).json({ message: 'too_many_attempts' });
+
+	const given = Buffer.from(hashCode(pendingId, code), 'hex');
+	const stored = Buffer.from(pending.codeHash, 'hex');
+	if (given.length !== stored.length || !crypto.timingSafeEqual(given, stored)) {
+		const attemptsLeft = Math.max(0, MAX_ATTEMPTS - pending.attempts);
+		if (!attemptsLeft) return res.status(429).json({ message: 'too_many_attempts' });
+		return res.status(400).json({ message: 'invalid_code', attemptsLeft });
+	}
+
+	let user;
+	try {
+		user = await prisma.$transaction(async (tx) => {
+			// Deleting first makes a double submit harmless: only one request gets the row.
+			const { count } = await tx.pendingSignup.deleteMany({ where: { id: pendingId } });
+			if (!count) return null;
+			return tx.user.create({
+				data: {
+					email: pending.email,
+					username: pending.username,
+					passwordHash: pending.passwordHash,
+					street: pending.street,
+					city: pending.city,
+					state: pending.state,
+					zipcode: pending.zipcode,
+					district: pending.district,
+					derivedState: pending.derivedState,
+					delegationVerifiedAt: pending.delegationVerifiedAt,
+					verificationSource: pending.verificationSource,
+					attestedAt: pending.attestedAt,
+					ageConfirmedAt: pending.ageConfirmedAt,
+					emailVerified: true, // they just proved they read this inbox
+					members: { connect: pending.memberIds.map((id) => ({ id })) },
+					// Open a rep-history span for each, so "My past reps" works later.
+					repTerms: { create: pending.memberIds.map((memberId) => ({ memberId, startedAt: now })) },
+				},
+			});
+		});
+	} catch (err) {
+		// Someone else's account took the email or username in the meantime.
+		if (isUniqueViolation(err)) {
+			await prisma.pendingSignup.deleteMany({ where: { id: pendingId } });
+			return res.status(409).json({ message: 'account_exists' });
+		}
+		throw err;
+	}
+	if (!user) return res.status(410).json({ message: 'expired' });
+	if (user.verificationSource === 'unresolved') {
+		console.warn(`[register] Census resolution failed for user id=${user.id}; delegation deferred to reconcile`);
+	}
+
+	res.cookie('token', generateAccessToken(user), SESSION_COOKIE_OPTIONS);
+	return res.status(201).json({ userInfo: createUnsecuredInfo(user) });
+});
+
+// POST /auth/register/resend { pendingId } → a new code; at most one a minute and MAX_SENDS per signup.
+authController.post('/auth/register/resend', resendLimit, validateRequest(registerResendSchema), async (req, res) => {
+	const { pendingId } = req.body as { pendingId: string };
+	const now = new Date();
+	const pending = await prisma.pendingSignup.findUnique({
+		where: { id: pendingId },
+		select: { email: true, expiresAt: true, sends: true, lastSentAt: true, createdAt: true },
+	});
+	if (!pending || pending.expiresAt <= now) return res.status(410).json({ message: 'expired' });
+	if (pending.sends >= MAX_SENDS) return res.status(429).json({ message: 'too_many_resends' });
+	const waitMs = pending.lastSentAt.getTime() + RESEND_GAP_MS - now.getTime();
+	if (waitMs > 0) return res.status(429).json({ message: 'resend_too_soon', retryAfter: Math.ceil(waitMs / 1000) });
+
+	const code = newCode();
+	// A fresh 15 minutes, but never past an hour from signup: the row holds address and email.
+	const expiresAt = new Date(Math.min(now.getTime() + CODE_TTL_MS, pending.createdAt.getTime() + MAX_PENDING_MS));
+	// Conditional on the values just read, so two parallel resends can't both pass the limits.
+	const { count } = await prisma.pendingSignup.updateMany({
+		where: { id: pendingId, sends: pending.sends, lastSentAt: pending.lastSentAt },
+		data: { codeHash: hashCode(pendingId, code), attempts: 0, sends: { increment: 1 }, lastSentAt: now, expiresAt },
+	});
+	if (!count) return res.status(429).json({ message: 'resend_too_soon', retryAfter: Math.ceil(RESEND_GAP_MS / 1000) });
+
+	try {
+		await sendSignupCode(pending.email, code);
+	} catch (err) {
+		console.error('[register] signup code resend failed:', errSummary(err));
+		return res.status(502).json({ message: 'email_failed' });
+	}
+	return res.status(200).json({ expiresAt, resendsLeft: MAX_SENDS - pending.sends - 1 });
 });
 
 // The session rides in an httpOnly cookie — clearing it is the logout.
@@ -139,6 +246,8 @@ authController.post('/auth/login', loginLimit, validateRequest(loginSchema), asy
 	if (!user || !isPasswordValid) {
 		return res.status(401).json({ message: 'Invalid credentials' });
 	}
+	// Every account made since code-based signup is verified; this only catches older ones.
+	if (!user.emailVerified) return res.status(403).json({ message: 'email_unverified' });
 
 	const userInfo = createUnsecuredInfo(user);
 	const token = generateAccessToken(user);
@@ -151,9 +260,9 @@ authController.post('/auth/login', loginLimit, validateRequest(loginSchema), asy
 
 /**
  * Permanently delete the caller's account and everything tied to it, in one
- * transaction: votes, comments (deleted, not anonymized), contact messages, rep
- * history, the delegation link, then the User row (which holds the email-verify
- * token). Public totals are computed live, so they shrink immediately.
+ * transaction (deleteUserData): votes, comments (deleted, not anonymized), contact
+ * messages, rep history, the delegation link, follows, topics, then the User row.
+ * Public totals are computed live, so they shrink immediately.
  * Password-confirmed; a wrong password counts toward the failed-login limit.
  */
 authController.delete('/account', loginLimit, authenticate, async (req, res) => {
@@ -164,14 +273,7 @@ authController.delete('/account', loginLimit, authenticate, async (req, res) => 
 		return res.status(401).json({ message: 'invalid_password' });
 	}
 
-	await prisma.$transaction([
-		prisma.vote.deleteMany({ where: { userId } }),
-		prisma.billComment.deleteMany({ where: { userId } }),
-		prisma.contactMessage.deleteMany({ where: { userId } }),
-		prisma.userRepTerm.deleteMany({ where: { userId } }), // also cascades; explicit for clarity
-		prisma.user.update({ where: { id: userId }, data: { members: { set: [] } } }), // implicit m2m join rows
-		prisma.user.delete({ where: { id: userId } }),
-	]);
+	await deleteUserData(userId);
 	console.log(`[account] deleted user id=${userId}`); // id only: no username/email
 
 	clearSession(res);

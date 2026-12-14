@@ -30,7 +30,7 @@ model User {
   delegationVerifiedAt DateTime? // when the district→members mapping was last verified
   verificationSource   String? // e.g. "census+roster", "client-fivecalls-fallback"
   emailVerified        Boolean   @default(false)
-  emailVerifyToken     String?
+  emailVerifyToken     String? // unused since code-based signup (PendingSignup); drop in a later migration
   attestedAt           DateTime? // constituent self-attestation at registration
   ageConfirmedAt       DateTime? // user confirmed they are 13+ (COPPA) at registration
 
@@ -41,6 +41,35 @@ model User {
   contactMessages ContactMessage[]
   topics          UserTopic[]
   follows         BillFollow[]
+}
+
+// A signup waiting for its emailed code. No User exists until the code is confirmed; then the
+// row becomes a User (emailVerified) and is deleted. Holds address and email, so expired rows
+// are deleted on a schedule (server.ts). email/username are unique so two signups can't race.
+model PendingSignup {
+  id                   String    @id // random 128-bit hex, never sequential
+  email                String    @unique
+  username             String    @unique
+  passwordHash         String
+  street               String
+  city                 String
+  state                String
+  zipcode              String
+  district             Int?
+  derivedState         String?
+  delegationVerifiedAt DateTime?
+  verificationSource   String
+  memberIds            String[] // resolved delegation, connected when the User is created
+  attestedAt           DateTime
+  ageConfirmedAt       DateTime
+  codeHash             String // HMAC of the code, never the code itself
+  attempts             Int       @default(0)
+  sends                Int       @default(1) // emails sent, including the first
+  lastSentAt           DateTime
+  expiresAt            DateTime
+  createdAt            DateTime  @default(now())
+
+  @@index([expiresAt])
 }
 
 //

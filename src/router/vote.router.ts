@@ -4,7 +4,7 @@ import { validateRequest } from 'zod-express-middleware';
 import { voteSchema, memberVoteSchema } from '../zodSchema';
 // Shared middleware reads the session from the httpOnly cookie (with a Bearer
 // fallback) — this router used to keep a header-only copy.
-import { authenticate } from '../utils/auth-utils';
+import { authenticate, requireVerified } from '../utils/auth-utils';
 import { errSummary } from '../utils/safeError';
 
 const voteController = Router();
@@ -12,7 +12,7 @@ const voteController = Router();
 declare global {
 	namespace Express {
 		interface Request {
-			user?: { id: number; username: string; zipcode: string };
+			user?: { id: number; username: string; zipcode: string; emailVerified: boolean };
 		}
 	}
 }
@@ -33,7 +33,7 @@ voteController.get('/votes', authenticate, async (req, res) => {
 	}
 });
 
-voteController.post('/votes', authenticate, validateRequest({ body: voteSchema }), async (req, res) => {
+voteController.post('/votes', authenticate, requireVerified, validateRequest({ body: voteSchema }), async (req, res) => {
 	const { billId, vote, date } = req.body;
 	const userId = req.user?.id;
 

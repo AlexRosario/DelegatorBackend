@@ -3,12 +3,8 @@
  *  - RESEND_API_KEY set → sends via Resend (also set EMAIL_FROM, e.g. "Delegator <noreply@yourdomain>")
  *  - otherwise, outside production → logs the message to the server console (dev mode)
  *  - otherwise, in production → throws: never silently skip sending, and never
- *    write the link (a usable token) to production logs
- *
- * APP_ORIGIN is the base for links in emails (defaults to the local backend).
+ *    write a code to production logs
  */
-
-const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:8080';
 
 // Either marker counts: Railway always sets RAILWAY_ENVIRONMENT_NAME; NODE_ENV may not be set there.
 const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.env.RAILWAY_ENVIRONMENT_NAME === 'production';
@@ -41,12 +37,12 @@ async function send(to: string, subject: string, html: string): Promise<void> {
 	}
 }
 
-export async function sendVerificationEmail(to: string, token: string): Promise<void> {
-	const link = `${APP_ORIGIN}/auth/verify-email?token=${token}`;
+/** The 6-digit signup code. Code only, no link: the person types it into the signup screen. */
+export async function sendSignupCode(to: string, code: string): Promise<void> {
 	await send(
 		to,
-		'Verify your email for Delegator',
-		`<p>Confirm your email to activate your Delegator account:</p><p><a href="${link}">${link}</a></p>` +
-			`<p>If you didn't create this account, ignore this message.</p>`
+		'Your Delegator verification code',
+		`<p>Your Delegator verification code is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px">${code}</p>` +
+			`<p>It expires in 15 minutes. If you didn't try to sign up for Delegator, ignore this message; no account is created without this code.</p>`
 	);
 }

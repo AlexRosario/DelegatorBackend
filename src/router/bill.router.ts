@@ -3,7 +3,7 @@ import 'express-async-errors';
 import { Prisma } from '@prisma/client';
 import { validateRequest } from 'zod-express-middleware';
 import prisma from '../../prisma/prisma';
-import { authenticate, getDataFromToken, tokenFromRequest } from '../utils/auth-utils';
+import { authenticate, getDataFromToken, requireVerified, tokenFromRequest } from '../utils/auth-utils';
 import type { JwtPayload } from 'jsonwebtoken';
 import { commentSchema } from '../zodSchema';
 import { getFullBill, getBillSummaries, getBillSubjects, getBillTextVersions, getBillActions } from '../services/congressGovClient';
@@ -326,7 +326,7 @@ billController.get('/bills/:id/comments', async (req, res) => {
 	});
 });
 
-billController.post('/bills/:id/comments', authenticate, validateRequest({ body: commentSchema }), async (req, res) => {
+billController.post('/bills/:id/comments', authenticate, requireVerified, validateRequest({ body: commentSchema }), async (req, res) => {
 	const bill = await prisma.bill.findUnique({ where: { id: req.params.id }, select: { id: true } });
 	if (!bill) return res.status(404).json({ message: 'Bill not found' });
 

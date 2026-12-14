@@ -49,3 +49,8 @@ export const memberVoteSchema = z.object({
 	vote: z.enum(['Yea', 'Nay', 'Present', 'Not Voting']),
 	date: z.preprocess((val) => new Date(val as string), z.instanceof(Date)),
 });
+
+// Signup codes: pendingId is 32 hex chars (16 random bytes); the code is 6 digits.
+const pendingId = z.string().regex(/^[0-9a-f]{32}$/);
+export const registerVerifySchema = { body: z.object({ pendingId, code: z.string().regex(/^\d{6}$/) }) };
+export const registerResendSchema = { body: z.object({ pendingId }) };

@@ -10,7 +10,7 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - `npm run build` — `tsc && prisma generate` (use this to typecheck)
 - `npm start` — runs `prisma migrate deploy`, then `dist/server.js` (production)
 - `npm run migrate:dev` — create and apply a migration locally
-- Workers you can run by hand: `ingest:bills[:dev]`, `ingest:members[:dev]`, `ingest:backfill`, `reconcile:delegations`, `wire:sync[:dev]`, `wire:ingest[:dev]`, `backfill:rollcalls`, `backfill:titles`, `backfill:gdelt`, `backfill:gdelt:shows` (one-time: broadcasts for reports stored before 2026-12-11)
+- Workers you can run by hand: `ingest:bills[:dev]`, `ingest:members[:dev]`, `ingest:backfill`, `reconcile:delegations`, `wire:sync[:dev]`, `wire:ingest[:dev]`, `backfill:rollcalls`, `backfill:titles`, `backfill:gdelt`, `backfill:gdelt:shows` (one-time: broadcasts for reports stored before 2026-12-11), `purge:unverified` (one-time: dry run by default; `--confirm` deletes accounts with no verified email)
 - No test suite.
 
 ## Layout
@@ -31,9 +31,11 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - 12:30 stale-source warning (any Trending source with no success in 3 days)
 - 08:00 daily bill ingest → member ingest → roll-call vote sync → delegation reconcile (each step independent)
 - Hourly at :15 Wire ingest; 09:30 Wire source sync
+- Every 10 min: delete expired pending signups
 - Each job has an in-process overlap guard. Add one to any new job.
 
 ## Auth and privacy rules
+- Signup is by emailed 6-digit code: `/auth/register` stores a `PendingSignup` (15 min, code stored only as an HMAC), `/auth/register/verify` creates the User with `emailVerified` and signs in. No User exists without a verified email; votes, comments and messages require it.
 - Session JWT goes in an httpOnly cookie. The token signs only `{id, username}`. Client-facing user data is `{id, username, emailVerified}` (`createUnsecuredInfo`).
 - PII (address, zip, district, email) stays server-side behind authenticated routes. Never return it in public responses.
 - Votes and messages are political opinions: public output is aggregates only, with a minimum group size.
@@ -46,4 +48,4 @@ Trending: nothing quoted on the site, ever. Report text, AI quotes and news head
 Tabs, single quotes, print width 120. Comments explain *why*. Add a Prisma migration for every schema change. Never edit an applied migration.
 
 ## Env (names only, see `.env`)
-`DATABASE_URL`, `JWT_SECRET`, `CLIENT_ORIGIN`, `APP_ORIGIN`, `CONGRESS_GOV_API_KEY`, `CURRENT_CONGRESS`, `FEC_API_KEY`, `FIVECALLS_API_KEY`, `YOUTUBE_API_KEY`, `ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`, `TURNSTILE_SECRET_KEY`, `PORT`, `TRENDING_SHOW_VERIFIED_LINKS` (default off: serve verified news links in Trending only after `npm run links:review` has been hand-checked)
+`DATABASE_URL`, `JWT_SECRET`, `CLIENT_ORIGIN`, `CONGRESS_GOV_API_KEY`, `CURRENT_CONGRESS`, `FEC_API_KEY`, `FIVECALLS_API_KEY`, `YOUTUBE_API_KEY`, `ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`, `TURNSTILE_SECRET_KEY`, `PORT`, `TRENDING_SHOW_VERIFIED_LINKS` (default off: serve verified news links in Trending only after `npm run links:review` has been hand-checked)

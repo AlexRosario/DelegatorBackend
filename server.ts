@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import cron from 'node-cron';
-import { authController } from './src/router/auth.router';
+import { authController, purgeExpiredSignups } from './src/router/auth.router';
 import { voteController } from './src/router/vote.router';
 import { repController } from './src/router/rep.router';
 import { billController } from './src/router/bill.router';
@@ -248,6 +248,21 @@ cron.schedule('0 7,17 * * *', () => runNews('cron'), { timezone: 'America/New_Yo
 void runNews('boot');
 // The most-viewed job has its own status; warn daily if it (or anything else) has gone 3+ days without a success.
 cron.schedule('30 12 * * *', () => void warnStaleSources('').catch(() => {}), { timezone: 'America/New_York' });
+
+// Expired signups hold an address and email for an account that never existed: delete them every 10 minutes.
+let signupCleanupRunning = false;
+cron.schedule('*/10 * * * *', async () => {
+	if (signupCleanupRunning) return;
+	signupCleanupRunning = true;
+	try {
+		const { count } = await purgeExpiredSignups();
+		if (count) console.log(`[signup] deleted ${count} expired pending signups`);
+	} catch (err) {
+		console.error('[signup] expired pending cleanup failed', errSummary(err));
+	} finally {
+		signupCleanupRunning = false;
+	}
+});
 
 // First boot after deploy: the Wire has no sources until the 09:30 sync, so
 // seed it now in the background (never blocks listen).
