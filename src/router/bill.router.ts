@@ -3,7 +3,7 @@ import 'express-async-errors';
 import { Prisma } from '@prisma/client';
 import { validateRequest } from 'zod-express-middleware';
 import prisma from '../../prisma/prisma';
-import { authenticate, getDataFromToken, requireVerified, tokenFromRequest } from '../utils/auth-utils';
+import { authenticate, getDataFromToken, requireVerified, sessionUserWhere, tokenFromRequest } from '../utils/auth-utils';
 import type { JwtPayload } from 'jsonwebtoken';
 import { commentSchema } from '../zodSchema';
 import { getFullBill, getBillSummaries, getBillSubjects, getBillTextVersions, getBillActions } from '../services/congressGovClient';
@@ -128,7 +128,7 @@ billController.get('/bills/facets', async (req, res) => {
 		const token = tokenFromRequest(req);
 		const payload = getDataFromToken(token) as JwtPayload | null;
 		const caller = payload?.username
-			? await prisma.user.findUnique({ where: { username: payload.username } })
+			? await prisma.user.findUnique({ where: sessionUserWhere(payload) })
 			: null;
 		const where: Prisma.BillWhereInput = { congress, ...NOT_RESERVED };
 		if (caller) where.userVotes = { none: { userId: caller.id } };
@@ -193,7 +193,7 @@ billController.get('/bills', async (req, res) => {
 		const token = tokenFromRequest(req);
 		const payload = getDataFromToken(token) as JwtPayload | null;
 		const caller = payload?.username
-			? await prisma.user.findUnique({ where: { username: payload.username } })
+			? await prisma.user.findUnique({ where: sessionUserWhere(payload) })
 			: null;
 		if (!caller) return res.status(401).json({ message: 'Sign in required for voted filters' });
 		where.userVotes = voted === 'exclude' ? { none: { userId: caller.id } } : { some: { userId: caller.id } };

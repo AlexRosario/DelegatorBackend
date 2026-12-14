@@ -31,12 +31,13 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - 12:30 stale-source warning (any Trending source with no success in 3 days)
 - 08:00 daily bill ingest → member ingest → roll-call vote sync → delegation reconcile (each step independent)
 - Hourly at :15 Wire ingest; 09:30 Wire source sync
-- Every 10 min: delete expired pending signups
+- Every 10 min: delete expired pending signups and password resets
 - Each job has an in-process overlap guard. Add one to any new job.
 
 ## Auth and privacy rules
 - Signup is by emailed 6-digit code: `/auth/register` stores a `PendingSignup` (15 min, code stored only as an HMAC), `/auth/register/verify` creates the User with `emailVerified` and signs in. No User exists without a verified email; votes, comments and messages require it.
-- Session JWT goes in an httpOnly cookie. The token signs only `{id, username}`. Client-facing user data is `{id, username, emailVerified}` (`createUnsecuredInfo`).
+- Password reset is by emailed 6-digit code too (`/auth/password/forgot`, `/auth/password/reset`); neither reveals whether an email has an account.
+- Session JWT goes in an httpOnly cookie. The token signs only `{id, username, sv}`; `sv` is the user's `sessionVersion`, which a password reset bumps to end older sessions. Look up a token's user with `sessionUserWhere`, never by username alone. Client-facing user data is `{id, username, emailVerified}` (`createUnsecuredInfo`).
 - PII (address, zip, district, email) stays server-side behind authenticated routes. Never return it in public responses.
 - Votes and messages are political opinions: public output is aggregates only, with a minimum group size.
 - Log errors with `errSummary(err)`, never the raw error. Never send `err.message` to clients, since Prisma messages include query data.

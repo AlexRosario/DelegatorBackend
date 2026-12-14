@@ -2,7 +2,7 @@ import { Router } from 'express';
 import 'express-async-errors';
 import type { JwtPayload } from 'jsonwebtoken';
 import prisma from '../../prisma/prisma';
-import { getDataFromToken, tokenFromRequest } from '../utils/auth-utils';
+import { getDataFromToken, sessionUserWhere, tokenFromRequest } from '../utils/auth-utils';
 import { decodeCursor, encodeCursor, LogReader, LogTab, pendingBuild, pendingPage, trendingPage } from '../services/billLog';
 import { firstQuery } from '../utils/query';
 
@@ -46,7 +46,7 @@ logController.get('/log', async (req, res) => {
 	const payload = getDataFromToken(tokenFromRequest(req)) as JwtPayload | null;
 	const user = payload?.username
 		? await prisma.user.findUnique({
-				where: { username: payload.username },
+				where: sessionUserWhere(payload),
 				select: {
 					id: true,
 					members: {

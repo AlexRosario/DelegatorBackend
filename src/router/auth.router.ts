@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import 'express-async-errors';
 import crypto from 'crypto';
-import { loginSchema, registerResendSchema, registerSchema, registerVerifySchema } from '../zodSchema';
+import { loginSchema, passwordForgotSchema, passwordResetSchema, registerResendSchema, registerSchema, registerVerifySchema } from '../zodSchema';
 import { Prisma } from '@prisma/client';
 import { encryptPassword } from '../utils/auth-utils';
 import { validateRequest } from 'zod-express-middleware';
@@ -9,7 +9,7 @@ import bcrypt from 'bcrypt';
 import { authenticate, generateAccessToken, createUnsecuredInfo, SESSION_COOKIE_OPTIONS } from '../utils/auth-utils';
 import prisma from '../../prisma/prisma';
 import { resolveDelegation } from '../services/districtResolver';
-import { sendSignupCode } from '../services/emailProvider';
+import { sendPasswordResetCode, sendSignupCode } from '../services/emailProvider';
 import { deleteUserData } from '../services/accounts';
 import { verifyTurnstile } from '../services/turnstile';
 import { rateLimit } from '../utils/rateLimit';
@@ -23,8 +23,12 @@ const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 11);
 // Per IP: 5 successful signups per hour; 20 failed logins per 15 minutes.
 const signupLimit = rateLimit({ max: 5, windowMs: 60 * 60_000, message: 'too_many_signups', counts: (s) => s === 201 });
 const loginLimit = rateLimit({ max: 20, windowMs: 15 * 60_000, message: 'too_many_logins', counts: (s) => s >= 400 && s < 500 });
+// Per IP: 5 forgot-password requests per hour (every request counts: the answer is always 200).
+const forgotLimit = rateLimit({ max: 5, windowMs: 60 * 60_000, message: 'too_many_requests', counts: (s) => s === 200 });
 // Per IP: 20 failed code checks per 15 minutes (on top of 5 per signup); 10 resent codes per hour.
 const verifyLimit = rateLimit({ max: 20, windowMs: 15 * 60_000, message: 'rate_limited', counts: (s) => s >= 400 && s < 500 });
+// Per IP: 20 failed password-reset code checks per 15 minutes (separate from signup's).
+const resetLimit = rateLimit({ max: 20, windowMs: 15 * 60_000, message: 'rate_limited', counts: (s) => s >= 400 && s < 500 });
 const resendLimit = rateLimit({ max: 10, windowMs: 60 * 60_000, message: 'rate_limited', counts: (s) => s === 200 });
 
 const CODE_TTL_MS = 15 * 60_000;
@@ -34,16 +38,25 @@ const RESEND_GAP_MS = 60_000;
 const MAX_PENDING_MS = 60 * 60_000; // resends never keep a pending signup past this
 
 const newCode = () => String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-// Keyed with the server secret and bound to the signup, so a leaked table doesn't give codes away
-// (a bare hash of 6 digits is trivially reversed).
-const hashCode = (pendingId: string, code: string) =>
-	crypto.createHmac('sha256', process.env.JWT_SECRET as string).update(`${pendingId}:${code}`).digest('hex');
+// Keyed with the server secret and bound to what the code is for (a signup id, or "reset:<userId>"), so a
+// leaked table doesn't give codes away (a bare hash of 6 digits is trivially reversed).
+const hashCode = (scope: string, code: string) =>
+	crypto.createHmac('sha256', process.env.JWT_SECRET as string).update(`${scope}:${code}`).digest('hex');
+const sameHash = (a: string, b: string) => {
+	const x = Buffer.from(a, 'hex');
+	const y = Buffer.from(b, 'hex');
+	return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
 const isUniqueViolation = (err: unknown) => err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 const usernameConflict = (res: import('express').Response, username: string) =>
 	res.status(409).json({ message: `Username ${username} already exists. Pick another username` });
 
-/** Delete expired pending signups (they hold address and email). Run on a schedule from server.ts. */
-export const purgeExpiredSignups = () => prisma.pendingSignup.deleteMany({ where: { expiresAt: { lte: new Date() } } });
+/** Delete expired pending signups (they hold address and email) and password resets. Run on a schedule from server.ts. */
+export const purgeExpiredCodes = async () => {
+	const where = { expiresAt: { lte: new Date() } };
+	const [signups, resets] = await Promise.all([prisma.pendingSignup.deleteMany({ where }), prisma.passwordReset.deleteMany({ where })]);
+	return { signups: signups.count, resets: resets.count };
+};
 
 /**
  * Signup is two steps, and no User exists until the email is confirmed:
@@ -142,9 +155,7 @@ authController.post('/auth/register/verify', verifyLimit, validateRequest(regist
 	if (!pending || pending.expiresAt <= now) return res.status(410).json({ message: 'expired' });
 	if (!reserved.count) return res.status(429).json({ message: 'too_many_attempts' });
 
-	const given = Buffer.from(hashCode(pendingId, code), 'hex');
-	const stored = Buffer.from(pending.codeHash, 'hex');
-	if (given.length !== stored.length || !crypto.timingSafeEqual(given, stored)) {
+	if (!sameHash(hashCode(pendingId, code), pending.codeHash)) {
 		const attemptsLeft = Math.max(0, MAX_ATTEMPTS - pending.attempts);
 		if (!attemptsLeft) return res.status(429).json({ message: 'too_many_attempts' });
 		return res.status(400).json({ message: 'invalid_code', attemptsLeft });
@@ -225,6 +236,70 @@ authController.post('/auth/register/resend', resendLimit, validateRequest(regist
 		return res.status(502).json({ message: 'email_failed' });
 	}
 	return res.status(200).json({ expiresAt, resendsLeft: MAX_SENDS - pending.sends - 1 });
+});
+
+/**
+ * Password reset by emailed code. Neither endpoint reveals whether an email has an account:
+ * forgot always answers 200 at once (the lookup and email happen after the response), and reset answers
+ * invalid_code for a wrong code, no pending reset and an unknown email alike.
+ */
+// POST /auth/password/forgot { email } → 200 { ok: true }, always
+authController.post('/auth/password/forgot', forgotLimit, validateRequest(passwordForgotSchema), async (req, res) => {
+	res.status(200).json({ ok: true });
+	const email = String(req.body.email);
+	void startPasswordReset(email).catch((err) => console.error('[password] reset request failed:', errSummary(err)));
+});
+
+async function startPasswordReset(email: string) {
+	const user = await prisma.user.findFirst({
+		where: { email: { equals: email, mode: 'insensitive' }, emailVerified: true },
+		select: { id: true, email: true, username: true, passwordReset: { select: { lastSentAt: true } } },
+	});
+	if (!user) return;
+	const now = new Date();
+	if (user.passwordReset && now.getTime() - user.passwordReset.lastSentAt.getTime() < RESEND_GAP_MS) return; // one a minute
+	const code = newCode();
+	const data = { codeHash: hashCode(`reset:${user.id}`, code), attempts: 0, lastSentAt: now, expiresAt: new Date(now.getTime() + CODE_TTL_MS) };
+	await prisma.passwordReset.upsert({ where: { userId: user.id }, create: { userId: user.id, ...data }, update: data });
+	await sendPasswordResetCode(user.email, user.username, code);
+}
+
+// POST /auth/password/reset { email, code, newPassword } → 200 { userInfo } and a fresh session; older sessions end.
+authController.post('/auth/password/reset', resetLimit, validateRequest(passwordResetSchema), async (req, res) => {
+	const { email, code, newPassword } = req.body as { email: string; code: string; newPassword: string };
+	const invalid = () => res.status(400).json({ message: 'invalid_code' });
+	const now = new Date();
+	const user = await prisma.user.findFirst({
+		where: { email: { equals: email, mode: 'insensitive' }, emailVerified: true },
+		select: { id: true },
+	});
+	if (!user) return invalid();
+	// Use up an attempt before comparing, atomically, so parallel guesses can't exceed the limit.
+	const reserved = await prisma.passwordReset.updateMany({
+		where: { userId: user.id, expiresAt: { gt: now }, attempts: { lt: MAX_ATTEMPTS } },
+		data: { attempts: { increment: 1 } },
+	});
+	const reset = await prisma.passwordReset.findUnique({ where: { userId: user.id } });
+	if (!reset || reset.expiresAt <= now) return invalid();
+	if (!reserved.count) return res.status(429).json({ message: 'too_many_attempts' });
+	if (!sameHash(hashCode(`reset:${user.id}`, code), reset.codeHash)) {
+		if (reset.attempts >= MAX_ATTEMPTS) return res.status(429).json({ message: 'too_many_attempts' });
+		return invalid();
+	}
+
+	const passwordHash = await encryptPassword(newPassword);
+	const updated = await prisma.$transaction(async (tx) => {
+		// Deleting first makes a double submit harmless: only one request gets the row.
+		const { count } = await tx.passwordReset.deleteMany({ where: { userId: user.id, codeHash: reset.codeHash } });
+		if (!count) return null;
+		// Bumping sessionVersion ends every session signed before now (authenticate checks it).
+		return tx.user.update({ where: { id: user.id }, data: { passwordHash, sessionVersion: { increment: 1 } } });
+	});
+	if (!updated) return invalid();
+	console.log(`[password] reset for user id=${updated.id}`); // id only
+
+	res.cookie('token', generateAccessToken(updated), SESSION_COOKIE_OPTIONS);
+	return res.status(200).json({ userInfo: createUnsecuredInfo(updated) });
 });
 
 // The session rides in an httpOnly cookie — clearing it is the logout.

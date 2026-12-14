@@ -33,6 +33,7 @@ model User {
   emailVerifyToken     String? // unused since code-based signup (PendingSignup); drop in a later migration
   attestedAt           DateTime? // constituent self-attestation at registration
   ageConfirmedAt       DateTime? // user confirmed they are 13+ (COPPA) at registration
+  sessionVersion       Int       @default(0) // signed into each JWT ("sv"); bumped on password reset to end older sessions
 
   members         Member[]         @relation("UserMembers") // CURRENT delegation only
   repTerms        UserRepTerm[] // full history, incl. past reps
@@ -41,6 +42,21 @@ model User {
   contactMessages ContactMessage[]
   topics          UserTopic[]
   follows         BillFollow[]
+  passwordReset   PasswordReset?
+}
+
+// A password reset waiting for its emailed code (one per user; a new request replaces it). Expired rows
+// are deleted with the pending signups.
+model PasswordReset {
+  userId     Int      @id
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash   String // HMAC of the code, never the code itself
+  attempts   Int      @default(0)
+  lastSentAt DateTime
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([expiresAt])
 }
 
 // A signup waiting for its emailed code. No User exists until the code is confirmed; then the

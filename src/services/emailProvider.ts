@@ -46,3 +46,15 @@ export async function sendSignupCode(to: string, code: string): Promise<void> {
 			`<p>It expires in 15 minutes. If you didn't try to sign up for Delegator, ignore this message; no account is created without this code.</p>`
 	);
 }
+
+/** Password reset code, plus their username (people forget that too). No link. */
+export async function sendPasswordResetCode(to: string, username: string, code: string): Promise<void> {
+	const name = username.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+	await send(
+		to,
+		'Your Delegator password reset code',
+		`<p>Your Delegator password reset code is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px">${code}</p>` +
+			`<p>It expires in 15 minutes. Your username is <strong>${name}</strong>.</p>` +
+			`<p>If you didn't ask to reset your password, ignore this email. Your password hasn't changed.</p>`
+	);
+}

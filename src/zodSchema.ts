@@ -5,12 +5,14 @@ export const loginSchema = {
 		password: z.string().min(6),
 	}),
 };
+// Shared by registration and password reset, so the rules (and their messages) never differ.
+const passwordRule = z.string().min(8);
 export const registerSchema = {
 	body: z
 		.object({
 			username: z.string().min(3),
 			email: z.string().email(),
-			password: z.string().min(8),
+			password: passwordRule,
 			address: z
 				.object({
 					street: z.string().min(1),
@@ -54,3 +56,8 @@ export const memberVoteSchema = z.object({
 const pendingId = z.string().regex(/^[0-9a-f]{32}$/);
 export const registerVerifySchema = { body: z.object({ pendingId, code: z.string().regex(/^\d{6}$/) }) };
 export const registerResendSchema = { body: z.object({ pendingId }) };
+
+export const passwordForgotSchema = { body: z.object({ email: z.string().email() }) };
+export const passwordResetSchema = {
+	body: z.object({ email: z.string().email(), code: z.string().regex(/^\d{6}$/), newPassword: passwordRule }),
+};

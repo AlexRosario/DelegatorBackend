@@ -20,10 +20,11 @@ export const createUnsecuredInfo = (user: User) => {
 	};
 };
 
-export const generateAccessToken = (user: { id: number; username: string }) => {
+export const generateAccessToken = (user: { id: number; username: string; sessionVersion: number }) => {
 	// Sign ONLY the fields the token needs — a JWT is decodable base64, so
 	// anything signed here is readable from localStorage. Identity only, no PII.
-	return jwt.sign({ id: user.id, username: user.username }, process.env.JWT_SECRET as string, {
+	// sv: the user's sessionVersion; a password reset bumps it, which ends every older session.
+	return jwt.sign({ id: user.id, username: user.username, sv: user.sessionVersion }, process.env.JWT_SECRET as string, {
 		expiresIn: '1d',
 	});
 };
@@ -58,6 +59,13 @@ export const SESSION_COOKIE_OPTIONS = {
 	maxAge: 24 * 60 * 60 * 1000, // matches the JWT's 1d expiry
 };
 
+/** Where-clause for the user a decoded token belongs to: only while its session version is current.
+ *  Tokens from before sessionVersion existed carry no sv and count as 0. Use this at every token lookup. */
+export const sessionUserWhere = (payload: JwtPayload) => ({
+	username: String(payload.username),
+	sessionVersion: typeof payload.sv === 'number' ? payload.sv : 0,
+});
+
 export const authenticate = async (req: Request, res: Response, next: NextFunction) => {
 	const token = tokenFromRequest(req);
 	const data = getDataFromToken(token) as JwtPayload;
@@ -65,9 +73,8 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
 	if (!data) {
 		return res.status(401).json({ message: 'Invalid Token' });
 	}
-	const userFromJwt = await prisma.user.findUnique({
-		where: { username: data?.username },
-	});
+	// Same single read as before; the session-version filter makes reset-ended sessions "not found".
+	const userFromJwt = await prisma.user.findUnique({ where: sessionUserWhere(data) });
 
 	if (!userFromJwt) {
 		return res.status(401).json({ message: 'User not found' });

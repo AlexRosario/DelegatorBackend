@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import cron from 'node-cron';
-import { authController, purgeExpiredSignups } from './src/router/auth.router';
+import { authController, purgeExpiredCodes } from './src/router/auth.router';
 import { voteController } from './src/router/vote.router';
 import { repController } from './src/router/rep.router';
 import { billController } from './src/router/bill.router';
@@ -249,16 +249,17 @@ void runNews('boot');
 // The most-viewed job has its own status; warn daily if it (or anything else) has gone 3+ days without a success.
 cron.schedule('30 12 * * *', () => void warnStaleSources('').catch(() => {}), { timezone: 'America/New_York' });
 
-// Expired signups hold an address and email for an account that never existed: delete them every 10 minutes.
+// Expired signups hold an address and email for an account that never existed, and expired password resets
+// are dead codes: delete both every 10 minutes.
 let signupCleanupRunning = false;
 cron.schedule('*/10 * * * *', async () => {
 	if (signupCleanupRunning) return;
 	signupCleanupRunning = true;
 	try {
-		const { count } = await purgeExpiredSignups();
-		if (count) console.log(`[signup] deleted ${count} expired pending signups`);
+		const { signups, resets } = await purgeExpiredCodes();
+		if (signups || resets) console.log(`[codes] deleted ${signups} expired pending signups, ${resets} expired password resets`);
 	} catch (err) {
-		console.error('[signup] expired pending cleanup failed', errSummary(err));
+		console.error('[codes] expired code cleanup failed', errSummary(err));
 	} finally {
 		signupCleanupRunning = false;
 	}
