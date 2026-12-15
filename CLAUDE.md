@@ -10,7 +10,7 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - `npm run build` — `tsc && prisma generate` (use this to typecheck)
 - `npm start` — runs `prisma migrate deploy`, then `dist/server.js` (production)
 - `npm run migrate:dev` — create and apply a migration locally
-- Workers you can run by hand: `ingest:bills[:dev]`, `ingest:members[:dev]`, `ingest:backfill`, `reconcile:delegations`, `wire:sync[:dev]`, `wire:ingest[:dev]`, `backfill:rollcalls`, `backfill:titles`, `backfill:gdelt`, `backfill:gdelt:shows` (one-time: broadcasts for reports stored before 2026-12-11), `purge:unverified` (one-time: dry run by default; `--confirm` deletes accounts with no verified email)
+- Workers you can run by hand: `ingest:bills[:dev]`, `ingest:members[:dev]`, `ingest:backfill`, `reconcile:delegations`, `wire:sync[:dev]`, `wire:ingest[:dev]`, `backfill:rollcalls`, `backfill:titles`, `backfill:gdelt`, `backfill:gdelt:shows` (one-time: broadcasts for reports stored before 2026-12-11), `purge:unverified` (one-time: dry run by default; `--confirm` deletes accounts with no verified email), `backfill:member-terms` (one-time: `Member.chamberTerms` for current and past reps)
 - No test suite.
 
 ## Layout

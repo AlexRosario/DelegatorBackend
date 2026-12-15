@@ -43,6 +43,38 @@ function composeOfficeAddress(addr: any): string | null {
 	return parts.length ? parts.join(', ') : null;
 }
 
+export type ChamberTerm = {
+	chamber: 'House' | 'Senate';
+	startYear: number;
+	endYear: number | null; // null: still serving
+	startCongress: number;
+	endCongress: number;
+};
+
+/**
+ * congress.gov lists one term per Congress; merge consecutive Congresses in the same chamber into one span
+ * (district or state changes don't break service). Year precision only: congress.gov gives no exact dates,
+ * so a mid-term entrant (special election) starts in their swearing-in year, not on a day.
+ */
+export function chamberTerms(terms: any): ChamberTerm[] {
+	const list = termList(terms)
+		.map((t) => ({ ...t, chamber: normalizeChamber(t.chamber) }))
+		.filter((t) => (t.chamber === 'House' || t.chamber === 'Senate') && typeof t.congress === 'number' && typeof t.startYear === 'number')
+		.sort((a, b) => a.congress - b.congress || a.startYear - b.startYear);
+	const spans: ChamberTerm[] = [];
+	for (const t of list) {
+		// Same chamber, next (or same) Congress → still one span. A chamber switch starts a new one.
+		const last = spans[spans.length - 1];
+		if (last && last.chamber === t.chamber && t.congress <= last.endCongress + 1) {
+			last.endCongress = Math.max(last.endCongress, t.congress);
+			last.endYear = t.endYear ?? null;
+			continue;
+		}
+		spans.push({ chamber: t.chamber, startYear: t.startYear, endYear: t.endYear ?? null, startCongress: t.congress, endCongress: t.congress });
+	}
+	return spans;
+}
+
 export function normalizeMember(member: any) {
 	const term = latestTerm(member.terms);
 	const name =
@@ -64,5 +96,6 @@ export function normalizeMember(member: any) {
 		officeAddress: composeOfficeAddress(member.addressInformation),
 		photoURL: member.depiction?.imageUrl ?? '',
 		url: member.officialWebsiteUrl ?? '',
+		chamberTerms: chamberTerms(member.terms),
 	};
 }

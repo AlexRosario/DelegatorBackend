@@ -19,6 +19,7 @@ export async function upsertRosterMember(prisma: any, rawMember: any) {
 		officeAddress: m.officeAddress,
 		photoURL: m.photoURL,
 		url: m.url,
+		chamberTerms: m.chamberTerms,
 		currentMember: true,
 		source: 'congressgov',
 	};

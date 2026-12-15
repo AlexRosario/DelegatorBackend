@@ -29,7 +29,8 @@
 		"backfill:gdelt:shows": "ts-node src/workers/backfillGdeltShows.ts",
 		"aliases:review": "ts-node src/workers/reviewAliases.ts",
 		"links:review": "ts-node src/workers/linkReview.ts",
-		"purge:unverified": "ts-node src/workers/purgeUnverified.ts"
+		"purge:unverified": "ts-node src/workers/purgeUnverified.ts",
+		"backfill:member-terms": "ts-node src/workers/backfillMemberTerms.ts"
 	},
 	"keywords": [],
 	"author": "",

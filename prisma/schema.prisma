@@ -107,6 +107,9 @@ model Member {
   chamber       String? // House | Senate
   officeAddress String? // DC office (from congress.gov)
   currentMember Boolean @default(false) // roster member vs. historical bill sponsor
+  // Continuous service per chamber from congress.gov terms, oldest first (year precision; see
+  // normalizeMember.chamberTerms). Written by the roster ingest, so set for anyone who was current since.
+  chamberTerms  Json?
 
   // Per-user / 5Calls context — optional, never written by the roster ingest.
   area   String?
