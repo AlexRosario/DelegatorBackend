@@ -12,6 +12,7 @@ import { upsertMember } from './upsertMember';
 import { upsertRollCalls } from './upsertRollCalls';
 import { upsertBillEvents } from './billEvents';
 import { upsertBillTitles } from './billTitles';
+import { refreshBillCosponsors } from './billCosponsors';
 import { errSummary } from '../utils/safeError';
 
 /** A missing sub-resource shouldn't sink the whole bill — degrade gracefully. */
@@ -81,4 +82,10 @@ export async function ingestBill(params: { congress: number; billType: string; b
 			console.warn(`[ingest] titles for ${saved.id} not written (retried next ingest): ${errSummary(err)}`)
 		);
 	}
+
+	// Cosponsors (a stated position for alignment): only fetched when congress.gov's count changed, so most
+	// ingests cost no extra call. Outside the transaction; a failure is retried next time the bill is ingested.
+	await refreshBillCosponsors(saved.id, ref, bill).catch((err) =>
+		console.warn(`[ingest] cosponsors for ${saved.id} not written (retried next ingest): ${errSummary(err)}`)
+	);
 }

@@ -128,6 +128,26 @@ repController.get('/members/:bioguideId/donors', async (req, res) => {
 		return res.status(500).json({ message: 'Internal server error' });
 	}
 });
+/**
+ * Bills a member put their name on: a stated position for alignment, alongside recorded votes.
+ * GET /members/:bioguideId/cosponsorships
+ * → { sponsored: [{ billId, date }], cosponsored: [{ billId, date, withdrawnDate, original }] }
+ * Withdrawn cosponsorships are included (withdrawnDate set) so the client can note them. Dates are YYYY-MM-DD.
+ * Public congress.gov data; cosponsors exist only for bills our ingest or backfill has filled.
+ */
+repController.get('/members/:bioguideId/cosponsorships', async (req, res) => {
+	const { bioguideId } = req.params;
+	const ymd = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+	const [sponsored, cosponsored] = await Promise.all([
+		prisma.bill.findMany({ where: { sponsorBioguideId: bioguideId }, select: { id: true, introducedDate: true }, orderBy: { id: 'asc' } }),
+		prisma.billCosponsor.findMany({ where: { bioguideId }, orderBy: { billId: 'asc' } }),
+	]);
+	res.setHeader('Cache-Control', 'public, max-age=3600');
+	res.json({
+		sponsored: sponsored.map((b) => ({ billId: b.id, date: ymd(b.introducedDate) })),
+		cosponsored: cosponsored.map((c) => ({ billId: c.billId, date: ymd(c.sponsorshipDate), withdrawnDate: ymd(c.withdrawnDate), original: c.isOriginal })),
+	});
+});
 repController.get('/members/:bioguideId', async (req, res) => {
 	const { bioguideId } = req.params;
 	try {

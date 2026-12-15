@@ -199,6 +199,7 @@ model Bill {
   followers       BillFollow[]
   attention       AttentionItem[]
   titles          BillTitle[]
+  cosponsorRows   BillCosponsor[]
   reportRefs      GdeltReportRef[]
   aliases         BillAlias[]
 
@@ -231,8 +232,11 @@ model Vote {
 
 //
 // ==========================
-// Legacy / optional member vote table
-// (can coexist with roll calls)
+// How a member voted on a bill, one row per (member, bill); alignment reads this. Two writers:
+// - the server (syncRollCallVotes → memberVotesFromRollCalls): the member's chamber's FINAL roll call on
+//   the bill (passage, failed passage, veto override, resolving differences), from the official XML.
+//   rollCallId is set. These win over frontend rows.
+// - the frontend (POST /member_votes) at vote time, from the bill's first recorded vote. rollCallId null.
 // ==========================
 model MemberVote {
   id     Int      @id @default(autoincrement())
@@ -242,6 +246,9 @@ model MemberVote {
 
   bioguideId String
   member     Member @relation(fields: [bioguideId], references: [id])
+  rollCallId Int? // the RollCall this came from (server rows only), for debugging
+
+  @@index([bioguideId, billId])
 }
 
 //
@@ -682,6 +689,21 @@ model ArticleBillLink {
 
 // congress.gov related bills (relationships assigned by CRS), cached per bill for companion grouping:
 // bills group only when their short titles match AND CRS relates them (or by the NDAA fiscal-year rule).
+// A bill's cosponsors from congress.gov, including withdrawn ones (a stated position for alignment). Refreshed by
+// the bill ingest whenever congress.gov's count (incl. withdrawn) differs from the rows here. No FK to Member:
+// cosponsors from older Congresses may not be in our Member table.
+model BillCosponsor {
+  billId          String
+  bill            Bill      @relation(fields: [billId], references: [id], onDelete: Cascade)
+  bioguideId      String
+  sponsorshipDate DateTime
+  withdrawnDate   DateTime?
+  isOriginal      Boolean // joined when the bill was introduced
+
+  @@id([billId, bioguideId])
+  @@index([bioguideId])
+}
+
 // Fetched on demand for Trending and link-check candidates only, refreshed weekly (see relatedBills.ts).
 model RelatedBills {
   billId    String   @id

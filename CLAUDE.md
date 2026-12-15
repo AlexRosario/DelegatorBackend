@@ -10,7 +10,7 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - `npm run build` — `tsc && prisma generate` (use this to typecheck)
 - `npm start` — runs `prisma migrate deploy`, then `dist/server.js` (production)
 - `npm run migrate:dev` — create and apply a migration locally
-- Workers you can run by hand: `ingest:bills[:dev]`, `ingest:members[:dev]`, `ingest:backfill`, `reconcile:delegations`, `wire:sync[:dev]`, `wire:ingest[:dev]`, `backfill:rollcalls`, `backfill:titles`, `backfill:gdelt`, `backfill:gdelt:shows` (one-time: broadcasts for reports stored before 2026-12-11), `purge:unverified` (one-time: dry run by default; `--confirm` deletes accounts with no verified email), `backfill:member-terms` (one-time: `Member.chamberTerms` for current and past reps)
+- Workers you can run by hand: `ingest:bills[:dev]`, `ingest:members[:dev]`, `ingest:backfill`, `reconcile:delegations`, `wire:sync[:dev]`, `wire:ingest[:dev]`, `backfill:rollcalls`, `backfill:titles`, `backfill:gdelt`, `backfill:gdelt:shows` (one-time: broadcasts for reports stored before 2026-12-11), `purge:unverified` (one-time: dry run by default; `--confirm` deletes accounts with no verified email), `backfill:member-terms` (one-time: `Member.chamberTerms` for current and past reps), `backfill:cosponsors` (fills `BillCosponsor`; resumable, ~4.5 h for a Congress; `--voted-only` is quick), `backfill:member-votes` (one-time: member votes from every bill's final roll call)
 - No test suite.
 
 ## Layout
@@ -29,7 +29,7 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - 07:00 and 17:00 news feeds (Trending; free outlets only, crawl delays respected; also on boot if none ran in 6 h), then related-bills refresh (CRS, weekly per bill) and news-link verification
 - 08:00–12:00 hourly GDELT reports for yesterday (Trending; only missing channels, so retries never re-bill Claude; gives up after noon), then related-bills refresh (CRS, weekly per bill) and news-link verification
 - 12:30 stale-source warning (any Trending source with no success in 3 days)
-- 08:00 daily bill ingest → member ingest → roll-call vote sync → delegation reconcile (each step independent)
+- 08:00 daily bill ingest (also refreshes a bill's cosponsors when congress.gov's count changes) → member ingest → roll-call vote sync (also writes `MemberVote` from each bill's final roll call: passage, failed passage, veto override, resolving differences; these replace frontend-posted rows) → delegation reconcile (each step independent)
 - Hourly at :15 Wire ingest; 09:30 Wire source sync
 - Every 10 min: delete expired pending signups and password resets
 - Each job has an in-process overlap guard. Add one to any new job.

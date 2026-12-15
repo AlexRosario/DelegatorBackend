@@ -30,7 +30,9 @@
 		"aliases:review": "ts-node src/workers/reviewAliases.ts",
 		"links:review": "ts-node src/workers/linkReview.ts",
 		"purge:unverified": "ts-node src/workers/purgeUnverified.ts",
-		"backfill:member-terms": "ts-node src/workers/backfillMemberTerms.ts"
+		"backfill:member-terms": "ts-node src/workers/backfillMemberTerms.ts",
+		"backfill:cosponsors": "ts-node src/workers/backfillCosponsors.ts",
+		"backfill:member-votes": "ts-node src/workers/syncRollCallVotes.ts --all-final"
 	},
 	"keywords": [],
 	"author": "",

@@ -165,6 +165,11 @@ export async function getBillRelated(p: BillRef): Promise<any[]> {
 	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/relatedbills`, (d) => d.relatedBills);
 }
 
+/** Everyone who cosponsored, including withdrawn (sponsorshipWithdrawnDate set). */
+export async function getBillCosponsors(p: BillRef): Promise<any[]> {
+	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/cosponsors`, (d) => d.cosponsors);
+}
+
 export async function getBillActions(p: BillRef): Promise<any[]> {
 	return fetchAllPages(`/bill/${p.congress}/${p.billType}/${p.billNumber}/actions`, (d) => d.actions);
 }
