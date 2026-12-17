@@ -61,3 +61,13 @@ export const passwordForgotSchema = { body: z.object({ email: z.string().email()
 export const passwordResetSchema = {
 	body: z.object({ email: z.string().email(), code: z.string().regex(/^\d{6}$/), newPassword: passwordRule }),
 };
+
+// Dashboard cards (prefs.router). Subject bounds match services/subjectSearch (SUBJECT_MIN/MAX).
+export const dashboardCardSchema = z.object({
+	kind: z.enum(['subject', 'policyArea']),
+	query: z.string().trim().min(2).max(60),
+	label: z.string().trim().min(1).max(60),
+});
+export const cardOrderSchema = z.object({
+	ids: z.array(z.number().int().positive()).max(100),
+});

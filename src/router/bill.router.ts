@@ -11,7 +11,8 @@ import { gate, MIN_GROUP_SIZE } from '../services/privacy';
 import { firstQuery, intQuery } from '../utils/query';
 import { resolveState } from '../services/seatHistory';
 import { errSummary } from '../utils/safeError';
-import { failedOverrideIds } from '../services/vetoes';
+import { pendingWhere } from '../services/pending';
+import { subjectBillIds, normalizeSubject } from '../services/subjectSearch';
 
 const billController = Router();
 
@@ -71,6 +72,7 @@ function serializeBill(row: BillWithSponsor) {
  * GET /bills?congress=119&billType=hr&policyArea=Energy&q=energy&limit=20&offset=0
  *   &sort=introduced (default; newest introduced first) | updated (latest action first)
  *   &pending=true (leave out finished bills; ignored when stage= is given)
+ *   &subject=artificial intelligence (whole words, case-insensitive; titles, summaries, subjects)
  */
 // The stage vocabulary deriveStage (ingestion/normalizeBill) can produce —
 // requests naming anything else are ignored rather than erroring.
@@ -85,36 +87,6 @@ const BILL_STAGES = new Set([
 	'Failed',
 	'Vetoed',
 ]);
-
-/**
- * pending=true ("still in play"): leaves out bills that are done.
- *  - Became Law, Failed.
- *  - Simple resolutions (hres/sres) once agreed to: they only need their own
- *    chamber, so agreeing to is final.
- *  - Concurrent resolutions (hconres/sconres) once agreed to by BOTH chambers (no
- *    President); agreed to in one chamber they still need the other, so they stay.
- * Vetoed and To President stay (an override or signature is still ahead), except
- * vetoes whose override already failed (same rule as What's Moving; services/vetoes).
- * stage null counts as pending.
- */
-async function pendingWhere(): Promise<Prisma.BillWhereInput> {
-	const deadVetoes = await failedOverrideIds();
-	return { AND: [STILL_IN_PLAY, ...(deadVetoes.length ? [{ id: { notIn: deadVetoes } }] : [])] };
-}
-const STILL_IN_PLAY: Prisma.BillWhereInput = {
-	OR: [
-		{ stage: null },
-		{
-			NOT: {
-				OR: [
-					{ stage: { in: ['Became Law', 'Failed'] } },
-					{ billType: { in: ['hres', 'sres'] }, stage: { in: ['Passed House', 'Passed Senate', 'Passed Both Chambers'] } },
-					{ billType: { in: ['hconres', 'sconres'] }, stage: 'Passed Both Chambers' },
-				],
-			},
-		},
-	],
-};
 
 /** Facet counts for the filter menu: server truth about which facets are
  *  non-empty and how big, so the client never gates options on loaded pages.
@@ -169,6 +141,14 @@ billController.get('/bills', async (req, res) => {
 	if (billType) where.billType = billType.toLowerCase();
 	if (policyArea) where.policyArea = policyArea;
 	if (q) where.title = { contains: q, mode: 'insensitive' }; // PG contains is case-sensitive (SQLite's wasn't)
+
+	// ?subject=: whole-word match over titles, summaries and subjects (services/subjectSearch).
+	const subjectRaw = firstQuery(req.query.subject);
+	if (subjectRaw !== undefined) {
+		const subject = normalizeSubject(subjectRaw);
+		if (!subject) return res.status(400).json({ message: 'subject must be 2–60 characters' });
+		where.id = { in: await subjectBillIds(subject, congress || undefined) };
+	}
 
 	// Facet filters are DB queries, not client-side subsets of loaded pages —
 	// each facet paginates over the full corpus independently. Dimensions are

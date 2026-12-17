@@ -40,6 +40,7 @@ Node 24, Express 4 + TypeScript (CommonJS), Prisma 6 on **PostgreSQL**, zod, nod
 - Session JWT goes in an httpOnly cookie. The token signs only `{id, username, sv}`; `sv` is the user's `sessionVersion`, which a password reset bumps to end older sessions. Look up a token's user with `sessionUserWhere`, never by username alone. Client-facing user data is `{id, username, emailVerified}` (`createUnsecuredInfo`).
 - PII (address, zip, district, email) stays server-side behind authenticated routes. Never return it in public responses.
 - Votes and messages are political opinions: public output is aggregates only, with a minimum group size.
+- Followed topics, followed bills and dashboard cards (saved subjects) are private: never returned for another user, never counted. Any new per-user table goes in `deleteUserData` (`src/services/accounts.ts`).
 - Log errors with `errSummary(err)`, never the raw error. Never send `err.message` to clients, since Prisma messages include query data.
 - CORS allows `CLIENT_ORIGIN` and its `www.` variant, with credentials.
 

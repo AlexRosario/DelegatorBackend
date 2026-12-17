@@ -42,6 +42,7 @@ model User {
   contactMessages ContactMessage[]
   topics          UserTopic[]
   follows         BillFollow[]
+  cards           DashboardCard[]
   passwordReset   PasswordReset?
 }
 
@@ -513,6 +514,24 @@ model UserTopic {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, policyArea])
+}
+
+/// A saved card on the signed-in dashboard: a subject search ("artificial intelligence") or a policy area.
+/// Private to the user like UserTopic: never returned for anyone else, never counted.
+model DashboardCard {
+  id         Int       @id @default(autoincrement())
+  userId     Int
+  kind       String // 'subject' | 'policyArea'
+  query      String // subject: normalized (trimmed, lowercased); policyArea: the exact Bill.policyArea value
+  label      String // what the user typed or chose, as shown on the card
+  position   Int
+  lastSeenAt DateTime? // newCount counts pending bills whose latest action is after this
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, query])
+  @@index([userId, position])
 }
 
 model BillFollow {

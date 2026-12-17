@@ -14,14 +14,15 @@ async function main() {
 	const confirm = process.argv.includes('--confirm');
 	const users = await prisma.user.findMany({ where: { emailVerified: false }, select: { id: true } });
 	const userId = { in: users.map((u) => u.id) };
-	const [votes, comments, contactMessages, follows, topics] = await Promise.all([
+	const [votes, comments, contactMessages, follows, topics, cards] = await Promise.all([
 		prisma.vote.count({ where: { userId } }),
 		prisma.billComment.count({ where: { userId } }),
 		prisma.contactMessage.count({ where: { userId } }),
 		prisma.billFollow.count({ where: { userId } }),
 		prisma.userTopic.count({ where: { userId } }),
+		prisma.dashboardCard.count({ where: { userId } }),
 	]);
-	console.log(`[purge] unverified users: ${users.length}`, { votes, comments, contactMessages, follows, topics });
+	console.log(`[purge] unverified users: ${users.length}`, { votes, comments, contactMessages, follows, topics, cards });
 	if (!confirm) {
 		console.log('[purge] dry run: nothing deleted. Re-run with --confirm to delete.');
 		return;
