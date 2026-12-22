@@ -223,7 +223,13 @@ model Vote {
   userId Int
   billId String
   vote   String
-  date   DateTime
+  date   DateTime // the latest vote's date (overwritten on every change)
+
+  // Private vote history (returned only to the voter, never aggregated): when they first voted on this bill,
+  // and when they last changed their choice (a date-only change doesn't count). revisedAt stays null until then. A repeat of the
+  // same vote and date (double-click, stale tab) writes nothing.
+  firstVotedAt DateTime
+  revisedAt    DateTime?
 
   user User @relation(fields: [userId], references: [id])
   bill Bill @relation(fields: [billId], references: [id])
@@ -351,6 +357,7 @@ model BillComment {
   user User @relation(fields: [userId], references: [id])
 
   @@index([billId, createdAt])
+  @@index([userId, createdAt]) // GET /me/comments
 }
 
 model IngestionRun {

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { Prisma } from '@prisma/client';
 import prisma from '../../prisma/prisma';
 import { validateRequest } from 'zod-express-middleware';
 import { voteSchema, memberVoteSchema } from '../zodSchema';
@@ -41,20 +42,26 @@ voteController.post('/votes', authenticate, requireVerified, validateRequest({ b
 		return res.status(401).json({ message: 'User not authenticated' });
 	}
 	try {
-		// Upsert: a re-vote (double-click, stale tab, out-of-sync local log) must
-		// not 500 on the (userId, billId) unique — it just reaffirms/updates.
-		const newVote = await prisma.vote.upsert({
-			where: { userId_billId: { userId, billId } },
-			update: { vote, date: date as Date },
-			create: {
-				userId,
-				billId,
-				vote,
-				date: date as Date,
-			},
-		});
-
-		res.status(201).json(newVote);
+		// A repeat of the same vote and date (double-click, out-of-sync local log) writes nothing. The same vote
+		// with a new date (a stale tab re-posting) updates only the date. Only a changed choice stamps revisedAt,
+		// so the dashboard can tell a re-vote from a new vote; firstVotedAt never changes. Not an upsert: Prisma's upsert can't compare the old row before deciding what to write.
+		const when = new Date(date); // validateRequest checks the body but leaves date as the string it arrived as
+		const where = { userId_billId: { userId, billId } };
+		let existing = await prisma.vote.findUnique({ where });
+		if (!existing) {
+			try {
+				return res.status(201).json(await prisma.vote.create({ data: { userId, billId, vote, date: when, firstVotedAt: when } }));
+			} catch (err) {
+				// Two tabs voting at once: the other request created it; treat this one as an update.
+				if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
+				existing = await prisma.vote.findUnique({ where });
+				if (!existing) throw err;
+			}
+		}
+		if (existing.vote === vote && existing.date.getTime() === when.getTime()) return res.status(201).json(existing);
+		const changed = existing.vote !== vote;
+		const updated = await prisma.vote.update({ where, data: { vote, date: when, ...(changed && { revisedAt: new Date() }) } });
+		res.status(201).json(updated);
 	} catch (error) {
 		console.error('Error posting vote:', errSummary(error));
 		res.status(500).json({ message: 'Internal server error' });

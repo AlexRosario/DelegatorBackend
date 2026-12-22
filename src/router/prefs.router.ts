@@ -91,6 +91,18 @@ prefsController.get('/me/contacts', authenticate, async (req, res) => {
 	res.json({ contacts: rows.map((r) => ({ billId: r.billId, bioguideId: r.bioguideId, createdAt: r._max.createdAt })) });
 });
 
+// GET /me/comments → { comments: { billId, createdAt }[] }, newest first: the caller's own comments, for the
+// dashboard's counts and links. Never the body (the bill page shows it).
+prefsController.get('/me/comments', authenticate, async (req, res) => {
+	const comments = await prisma.billComment.findMany({
+		where: { userId: req.user!.id },
+		select: { billId: true, createdAt: true },
+		orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+	});
+	res.setHeader('Cache-Control', 'private, no-store');
+	res.json({ comments });
+});
+
 // POST /bills/:id/follow → 204 (idempotent; 404 for an unknown bill)
 prefsController.post('/bills/:id/follow', authenticate, async (req, res) => {
 	const billId = req.params.id;
