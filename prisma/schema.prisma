@@ -201,6 +201,7 @@ model Bill {
   attention       AttentionItem[]
   titles          BillTitle[]
   cosponsorRows   BillCosponsor[]
+  texts           BillText[]
   reportRefs      GdeltReportRef[]
   aliases         BillAlias[]
 
@@ -663,6 +664,21 @@ model SourceStatus {
 
 // A bill's short and popular titles ("SAVE Act", "One Big Beautiful Bill Act")
 // from congress.gov /bill/{c}/{t}/{n}/titles. For matching news to bills.
+/// Full bill text (public domain, govinfo), one row per text version ("ih", "rh", "enr"...), saved the first
+/// time it's needed (services/billText). Never in list payloads: omnibus bills run to several MB.
+model BillText {
+  billId    String
+  version   String
+  text      String // plain text of the govinfo <pre> block
+  bytes     Int // UTF-8 size, for sizing without reading the text
+  source    String // the URL it came from
+  fetchedAt DateTime @default(now())
+
+  bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@id([billId, version])
+}
+
 model BillTitle {
   billId    String
   title     String

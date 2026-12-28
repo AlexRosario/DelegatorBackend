@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import * as cheerio from 'cheerio';
+import { getBillText } from './billText';
 
 /**
  * Structured AI bill summary — shared by POST /translate (on demand) and the
@@ -67,34 +67,8 @@ const SCHEMA = {
 type Body = Pick<AiSummary, 'headline' | 'whatItDoes' | 'whoItAffects' | 'keyChanges'>;
 
 // ---------- bill text ----------
-
-/** "…/BILLS-119hr1234ih.htm" → { pkg: "BILLS-119hr1234ih", version: "ih" }. */
-export function parseTextVersionUrl(url: string | null | undefined) {
-	const m = url?.match(/(BILLS-\d+[a-z]+\d+([a-z]+))\.htm$/i);
-	return m ? { pkg: m[1], version: m[2].toLowerCase() } : null;
-}
-
-const looksLikeBillText = (t: string) => /CONGRESS|SECTION 1\.|SEC\. |IN THE (HOUSE|SENATE)|RESOLUTION|A BILL/.test(t);
-
-async function fetchPre(url: string): Promise<string | null> {
-	try {
-		const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (DelegatorBackend)' } });
-		if (!res.ok) return null;
-		const text = cheerio.load(await res.text())('pre').text().trim();
-		return text && looksLikeBillText(text) ? text : null;
-	} catch {
-		return null;
-	}
-}
-
-/** Full bill text: govinfo first (cleanest), then the stored congress.gov URL. */
-export async function fetchBillText(textVersionUrl: string | null) {
-	const parsed = parseTextVersionUrl(textVersionUrl);
-	if (!textVersionUrl || !parsed) return null;
-	const govinfo = `https://www.govinfo.gov/content/pkg/${parsed.pkg}/html/${parsed.pkg}.htm`;
-	const text = (await fetchPre(govinfo)) ?? (await fetchPre(textVersionUrl));
-	return text ? { text, version: parsed.version } : null;
-}
+// Lives in services/billText (saved per version); re-exported for older imports.
+export { parseTextVersionUrl, fetchBillText } from './billText';
 
 // ---------- validation ----------
 
@@ -155,7 +129,7 @@ async function callModel(messages: Anthropic.MessageParam[], inputTokens: number
  * Returns the dollar cost alongside so the backfill can enforce a budget.
  */
 export async function generateAiSummary(bill: { id: string; textVersionUrl: string | null }): Promise<{ summary: AiSummary; cost: number }> {
-	const fetched = await fetchBillText(bill.textVersionUrl);
+	const fetched = await getBillText(bill); // the saved copy when there is one, else downloaded and saved
 	if (!fetched) throw new AiSummaryError('No bill text available to summarize', 422);
 
 	const messages: Anthropic.MessageParam[] = [

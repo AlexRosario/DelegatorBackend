@@ -32,7 +32,8 @@
 		"purge:unverified": "ts-node src/workers/purgeUnverified.ts",
 		"backfill:member-terms": "ts-node src/workers/backfillMemberTerms.ts",
 		"backfill:cosponsors": "ts-node src/workers/backfillCosponsors.ts",
-		"backfill:member-votes": "ts-node src/workers/syncRollCallVotes.ts --all-final"
+		"backfill:member-votes": "ts-node src/workers/syncRollCallVotes.ts --all-final",
+		"ai:clear-stale": "ts-node src/workers/clearStaleAiSummaries.ts"
 	},
 	"keywords": [],
 	"author": "",

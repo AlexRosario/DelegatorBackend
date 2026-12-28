@@ -12,6 +12,9 @@ import { firstQuery, intQuery } from '../utils/query';
 import { resolveState } from '../services/seatHistory';
 import { errSummary } from '../utils/safeError';
 import { pendingWhere } from '../services/pending';
+import { getBillText } from '../services/billText';
+import { rateLimit } from '../utils/rateLimit';
+import { gzipSync } from 'zlib';
 import { subjectBillIds, normalizeSubject } from '../services/subjectSearch';
 
 const billController = Router();
@@ -279,6 +282,29 @@ billController.get('/bills/:id', async (req, res) => {
  *
  * GET /bills/:id/comments?cursor=<commentId>&limit=20
  */
+// Opening a text can make us download it from govinfo, so a generous per-IP cap (a reader opens far fewer).
+const textLimit = rateLimit({ max: 60, windowMs: 60_000, message: 'rate_limited', counts: () => true });
+
+// GET /bills/:id/text → { billId, version, text, fetchedAt } for the bill's current text version, saved on first
+// request (services/billText). 404 { message: 'no_text' } when the bill has no usable text yet. Plain text, can be
+// several MB for omnibus bills, so it's gzipped here when the client accepts it (the server has no compression).
+billController.get('/bills/:id/text', textLimit, async (req, res) => {
+	const bill = await prisma.bill.findUnique({ where: { id: req.params.id }, select: { id: true, textVersionUrl: true } });
+	if (!bill) return res.status(404).json({ message: 'Bill not found' });
+	const saved = await getBillText(bill);
+	if (!saved) return res.status(404).json({ message: 'no_text' });
+
+	const body = JSON.stringify({ billId: bill.id, version: saved.version, text: saved.text, fetchedAt: saved.fetchedAt });
+	res.setHeader('Cache-Control', 'public, max-age=3600'); // short: a new text version keeps this URL
+	res.setHeader('Content-Type', 'application/json; charset=utf-8');
+	res.setHeader('Vary', 'Accept-Encoding');
+	if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && body.length > 2048) {
+		res.setHeader('Content-Encoding', 'gzip');
+		return res.end(gzipSync(body));
+	}
+	res.end(body);
+});
+
 billController.get('/bills/:id/comments', async (req, res) => {
 	const limit = intQuery(req.query.limit, { def: 20, min: 1 });
 	const cursor = intQuery(req.query.cursor, { def: 0, min: 1 });
