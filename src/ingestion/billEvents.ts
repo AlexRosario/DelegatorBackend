@@ -19,8 +19,10 @@ export type ExtractedEvent = {
 };
 
 const RULES: [BillEventType, RegExp, ('House' | 'Senate')?][] = [
-	['passedHouse', /^Passed\/agreed to in House\b/, 'House'],
-	['passedSenate', /^Passed\/agreed to in Senate\b/, 'Senate'],
+	// Both congress.gov wordings: "Passed/agreed to in House: …" and "Passed House: …". A veto override
+	// ("Passed House over veto") is not a passage milestone, as before.
+	['passedHouse', /^Passed(?:\/agreed to in)? House\b(?! over veto)/, 'House'],
+	['passedSenate', /^Passed(?:\/agreed to in)? Senate\b(?! over veto)/, 'Senate'],
 	['toPresident', /^Presented to President\b/],
 	['signed', /^(Signed by President|Became (Public|Private) Law)\b/],
 	['vetoed', /^Vetoed by President\b/],

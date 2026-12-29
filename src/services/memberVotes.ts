@@ -6,7 +6,10 @@ import prisma from '../../prisma/prisma';
  * (veto overrides included) and resolving differences with the other chamber. Cloture, motions to proceed,
  * recommit and the like are procedure, not a position on the bill, so they never count.
  */
-const FINAL_PREFIXES = ['Passed/agreed to in', 'Failed of passage', 'Resolving differences'];
+// congress.gov writes passage two ways: "Passed/agreed to in House: …" and, since late 2026 (also rewriting
+// older roll calls), "Passed House: …" / "Passed Senate over veto: …". Both count. "Failed of passage" covers
+// "Failed of passage/not agreed to in …" and "Failed of passage in House over veto".
+const FINAL_PREFIXES = ['Passed/agreed to in', 'Passed House', 'Passed Senate', 'Failed of passage', 'Resolving differences'];
 export const isFinalRollCall = (question: string) => FINAL_PREFIXES.some((p) => question.startsWith(p));
 export const finalRollCallWhere = { OR: FINAL_PREFIXES.map((p) => ({ question: { startsWith: p } })) };
 
