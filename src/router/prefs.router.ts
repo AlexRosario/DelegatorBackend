@@ -42,11 +42,27 @@ prefsController.get('/topics', async (_req, res) => {
 	res.json({ topics: await knownTopics() });
 });
 
-// GET /me/topics → { topics: string[] }
+// GET /me/topics → { topics: string[], lastSeen: { [policyArea]: ISO | null } }
 prefsController.get('/me/topics', authenticate, async (req, res) => {
-	const rows = await prisma.userTopic.findMany({ where: { userId: req.user!.id }, select: { policyArea: true }, orderBy: { policyArea: 'asc' } });
+	const rows = await prisma.userTopic.findMany({
+		where: { userId: req.user!.id },
+		select: { policyArea: true, lastSeenAt: true },
+		orderBy: { policyArea: 'asc' },
+	});
 	res.setHeader('Cache-Control', 'private, no-store');
-	res.json({ topics: rows.map((r) => r.policyArea) });
+	res.json({
+		topics: rows.map((r) => r.policyArea),
+		lastSeen: Object.fromEntries(rows.map((r) => [r.policyArea, r.lastSeenAt])),
+	});
+});
+
+// POST /me/topics/seen { topic } → 204 (lastSeenAt = now for the caller's topic card) | 400 | 404 (not one of theirs)
+prefsController.post('/me/topics/seen', authenticate, async (req, res) => {
+	const topic = req.body?.topic;
+	if (typeof topic !== 'string' || !topic) return res.status(400).json({ message: 'topic must be a string' });
+	const { count } = await prisma.userTopic.updateMany({ where: { userId: req.user!.id, policyArea: topic }, data: { lastSeenAt: new Date() } });
+	if (!count) return res.status(404).json({ message: 'Topic not followed' });
+	res.status(204).end();
 });
 
 // PUT /me/topics { topics: string[] } → replaces the set → { topics: string[] }
@@ -61,10 +77,11 @@ prefsController.put('/me/topics', authenticate, async (req, res) => {
 	const unknown = topics.filter((t) => !known.has(t));
 	if (unknown.length) return res.status(400).json({ message: 'unknown topic', unknown });
 
+	// Delete only removed topics and add only new ones, so topics that stay keep their lastSeenAt.
 	const userId = req.user!.id;
 	await prisma.$transaction([
-		prisma.userTopic.deleteMany({ where: { userId } }),
-		prisma.userTopic.createMany({ data: topics.map((policyArea) => ({ userId, policyArea })) }),
+		prisma.userTopic.deleteMany({ where: { userId, policyArea: { notIn: topics } } }),
+		prisma.userTopic.createMany({ data: topics.map((policyArea) => ({ userId, policyArea })), skipDuplicates: true }),
 	]);
 	res.setHeader('Cache-Control', 'private, no-store');
 	res.json({ topics: topics.sort((a, b) => a.localeCompare(b)) });

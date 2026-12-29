@@ -518,6 +518,7 @@ model UserTopic {
   userId     Int
   policyArea String // a Bill.policyArea value (congress.gov policy area)
   createdAt  DateTime @default(now())
+  lastSeenAt DateTime? // when the user last opened this topic's dashboard card (its "New" count starts after it)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
