@@ -96,16 +96,19 @@ prefsController.get('/me/follows', authenticate, async (req, res) => {
 
 // GET /me/contacts → { contacts: { billId, bioguideId, createdAt }[] }: which reps the caller has messaged about
 // which bill (distinct pairs), with the latest message's time. For Pending Actions and "you messaged on <date>".
-// Never the message body or delivery method.
+// White House contacts (POST /contact/president) come back as bioguideId 'president'. Never the body or method.
 prefsController.get('/me/contacts', authenticate, async (req, res) => {
-	const rows = await prisma.contactMessage.groupBy({
-		by: ['billId', 'bioguideId'],
-		where: { userId: req.user!.id },
-		_max: { createdAt: true },
-		orderBy: [{ billId: 'asc' }, { bioguideId: 'asc' }],
-	});
+	const userId = req.user!.id;
+	const [rows, president] = await Promise.all([
+		prisma.contactMessage.groupBy({ by: ['billId', 'bioguideId'], where: { userId }, _max: { createdAt: true } }),
+		prisma.presidentContact.findMany({ where: { userId }, select: { billId: true, createdAt: true } }),
+	]);
+	const contacts = [
+		...rows.map((r) => ({ billId: r.billId, bioguideId: r.bioguideId, createdAt: r._max.createdAt })),
+		...president.map((p) => ({ billId: p.billId, bioguideId: 'president', createdAt: p.createdAt })),
+	].sort((a, b) => a.billId.localeCompare(b.billId) || a.bioguideId.localeCompare(b.bioguideId));
 	res.setHeader('Cache-Control', 'private, no-store');
-	res.json({ contacts: rows.map((r) => ({ billId: r.billId, bioguideId: r.bioguideId, createdAt: r._max.createdAt })) });
+	res.json({ contacts });
 });
 
 // GET /me/comments → { comments: { billId, createdAt }[] }, newest first: the caller's own comments, for the

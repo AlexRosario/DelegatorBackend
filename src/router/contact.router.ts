@@ -59,6 +59,32 @@ contactController.post('/contact/messages', authenticate, validateRequest({ body
 	return res.status(201).json({ id: message.id, deliveryMethod: message.deliveryMethod, createdAt: message.createdAt });
 });
 
+const presidentContactSchema = z.object({ billId: z.string().min(1) });
+
+/**
+ * POST /contact/president { billId } → 201 { createdAt }: the reader says they wrote to or called the White House
+ * about this bill (Delegator only drafts and copies; whitehouse.gov does the sending). Stores who, which bill and
+ * when, nothing else; a repeat updates the time. Verified email required; no district check, since the
+ * President isn't a constituency matter. No stage check either: a bill can be signed while the window is open,
+ * and the reader still contacted the White House.
+ */
+contactController.post('/contact/president', authenticate, validateRequest({ body: presidentContactSchema }), async (req, res) => {
+	if (!req.user!.emailVerified) {
+		return res.status(403).json({ code: 'email_unverified', message: 'Verify your email before contacting the White House.' });
+	}
+	const bill = await prisma.bill.findUnique({ where: { id: req.body.billId }, select: { id: true } });
+	if (!bill) return res.status(404).json({ message: 'Bill not found' });
+	const now = new Date();
+	const row = await prisma.presidentContact.upsert({
+		where: { userId_billId: { userId: req.user!.id, billId: bill.id } },
+		create: { userId: req.user!.id, billId: bill.id, createdAt: now },
+		update: { createdAt: now },
+		select: { createdAt: true },
+	});
+	res.setHeader('Cache-Control', 'private, no-store');
+	return res.status(201).json({ createdAt: row.createdAt });
+});
+
 /**
  * Aggregate: how many constituents contacted each member about a bill. Members
  * Counts messages from email-verified users only. Members

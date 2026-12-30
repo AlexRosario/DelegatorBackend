@@ -40,6 +40,7 @@ model User {
   votes           Vote[]
   comments        BillComment[]
   contactMessages ContactMessage[]
+  presidentContacts PresidentContact[]
   topics          UserTopic[]
   follows         BillFollow[]
   cards           DashboardCard[]
@@ -196,6 +197,7 @@ model Bill {
   userVotes       Vote[]
   comments        BillComment[]
   contactMessages ContactMessage[]
+  presidentContacts PresidentContact[]
   enrichment      BillEnrichment?
   followers       BillFollow[]
   attention       AttentionItem[]
@@ -325,6 +327,20 @@ model RollCallVote {
 // ==========================
 // Constituent → member contact log (CWC audit trail)
 // ==========================
+/// The user says they wrote to or called the White House about a bill on the President's desk. Delegator
+/// never sends it, so there is no body, method or stance: only who, which bill and when (the latest time).
+/// Private like ContactMessage: returned only to the user (GET /me/contacts as bioguideId 'president'), never counted.
+model PresidentContact {
+  userId    Int
+  billId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@id([userId, billId])
+}
+
 model ContactMessage {
   id             Int      @id @default(autoincrement())
   userId         Int
