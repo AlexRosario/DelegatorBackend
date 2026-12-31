@@ -112,6 +112,9 @@ model Member {
   // Continuous service per chamber from congress.gov terms, oldest first (year precision; see
   // normalizeMember.chamberTerms). Written by the roster ingest, so set for anyone who was current since.
   chamberTerms  Json?
+  // The Senate's own member id ("S350"), the only id in Senate roll-call XML. From the public congress-legislators
+  // data (ingestion/lisIds), looked up when a vote names an unknown one, so Senate votes match by id, not name.
+  lisId         String? @unique
 
   // Per-user / 5Calls context — optional, never written by the roster ingest.
   area   String?
@@ -171,6 +174,15 @@ model Bill {
   // Scalar copy of aiSummary.textVersion so "missing" / "stale" are plain queries.
   aiSummaryTextVersion String?
 
+  // "What changed in this version" (services/aiChanges): { fromVersion, toVersion, fromLabel, toLabel, changes[],
+  // noChange, model, generatedAt }. Written by the daily job when the text version changes; erased (and
+  // re-queued) on the next change. aiChangesToVersion is its scalar copy, like aiSummaryTextVersion.
+  aiChanges          Json?
+  aiChangesToVersion String?
+  aiChangesQueuedAt  DateTime? // set by the ingest on a version change; cleared once handled
+  // congress.gov's text versions, oldest first: [{ version, label, date, url }] (label e.g. "Reported in House").
+  textVersionList    Json?
+
   status  String? // coarse label (latestAction text)
   stage   String? // where in the legislative process (derived from actions)
   actions Json? // full action history incl. recordedVotes (roll calls)
@@ -204,6 +216,7 @@ model Bill {
   titles          BillTitle[]
   cosponsorRows   BillCosponsor[]
   texts           BillText[]
+  search          BillSearch?
   reportRefs      GdeltReportRef[]
   aliases         BillAlias[]
 
@@ -295,15 +308,22 @@ model RollCall {
   id         Int      @id @default(autoincrement())
   billId     String
   chamber    String // House | Senate
+  session    Int // 1 or 2: roll numbers restart each session
   rollNumber Int
   date       DateTime
   question   String
   result     String
+  // Where it came from: 'actions' (a congress.gov bill action's recordedVotes; question is the action text)
+  // or 'index' (the chamber's own vote list: amendment and procedural votes congress.gov doesn't attach to the
+  // bill; question is the chamber's text, so these never count as final passage). An index row that congress.gov
+  // later lists is taken over by the actions upsert.
+  source     String  @default("actions")
+  url        String? // the official vote XML (older 'actions' rows may lack it and find it in the bill's actions)
 
   bill  Bill           @relation(fields: [billId], references: [id])
   votes RollCallVote[]
 
-  @@unique([billId, chamber, rollNumber])
+  @@unique([billId, chamber, session, rollNumber])
 }
 
 //
@@ -694,6 +714,19 @@ model BillText {
   bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
 
   @@id([billId, version])
+}
+
+/// One weighted full-text search document per bill (services/textSearch), maintained by the app: titles,
+/// short titles, subjects and policy area weigh A; CRS and AI summaries B; the current version's text D (first
+/// 300k characters: Postgres caps a tsvector at 1 MB, and omnibus bills run to several MB). GIN index on doc is
+/// created in the migration (Prisma can't declare one on an Unsupported column).
+model BillSearch {
+  billId      String                   @id
+  doc         Unsupported("tsvector")
+  hasText     Boolean                  @default(false) // the D part includes the bill's text
+  refreshedAt DateTime                 @default(now())
+
+  bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
 }
 
 model BillTitle {

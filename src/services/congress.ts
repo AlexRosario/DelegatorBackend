@@ -9,3 +9,8 @@ export const CURRENT_CONGRESS = Number(process.env.CURRENT_CONGRESS ?? 119);
 export function congressStart(congress = CURRENT_CONGRESS): Date {
 	return new Date(Date.UTC(1789 + 2 * (congress - 1), 0, 3, 17));
 }
+
+/** Session (1 or 2) of `congress` a date falls in. Roll-call numbers restart each session. */
+export function sessionOf(congress: number, date: Date): number {
+	return date.getUTCFullYear() - congressStart(congress).getUTCFullYear() >= 1 ? 2 : 1;
+}

@@ -33,6 +33,9 @@
 		"backfill:member-terms": "ts-node src/workers/backfillMemberTerms.ts",
 		"backfill:cosponsors": "ts-node src/workers/backfillCosponsors.ts",
 		"backfill:member-votes": "ts-node src/workers/syncRollCallVotes.ts --all-final",
+		"rollcall:votes": "ts-node src/workers/syncRollCallVotes.ts",
+		"ai:version-changes": "ts-node src/workers/versionChanges.ts",
+		"backfill:bill-text": "ts-node src/workers/billTexts.ts",
 		"ai:clear-stale": "ts-node src/workers/clearStaleAiSummaries.ts"
 	},
 	"keywords": [],

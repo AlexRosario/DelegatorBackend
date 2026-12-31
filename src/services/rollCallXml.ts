@@ -46,6 +46,7 @@ export type ParsedMemberVote = {
 	state: string; // two-letter code
 	bioguideId?: string; // House XML only
 	lastName?: string; // Senate XML (no bioguide id there; LIS ids instead)
+	lisId?: string; // Senate XML: the Senate's own member id, logged when a senator can't be matched
 };
 
 function normalizeVote(v: string): ParsedMemberVote['vote'] | null {
@@ -76,7 +77,8 @@ export function parseRollCallXml(xml: string): { chamber: 'House' | 'Senate'; vo
 			const m = $(el);
 			const vote = normalizeVote(m.find('vote_cast').text());
 			const lastName = m.find('last_name').text().trim();
-			if (vote && lastName) votes.push({ vote, lastName, party: m.find('party').text().trim(), state: m.find('state').text().trim() });
+			if (vote && lastName)
+				votes.push({ vote, lastName, lisId: m.find('lis_member_id').text().trim() || undefined, party: m.find('party').text().trim(), state: m.find('state').text().trim() });
 		});
 		return { chamber: 'Senate', votes };
 	}

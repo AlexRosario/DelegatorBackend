@@ -6,7 +6,7 @@ import { Prisma } from '@prisma/client';
 import { encryptPassword } from '../utils/auth-utils';
 import { validateRequest } from 'zod-express-middleware';
 import bcrypt from 'bcrypt';
-import { authenticate, generateAccessToken, createUnsecuredInfo, SESSION_COOKIE_OPTIONS } from '../utils/auth-utils';
+import { authenticate, createUnsecuredInfo, setSession } from '../utils/auth-utils';
 import prisma from '../../prisma/prisma';
 import { resolveDelegation } from '../services/districtResolver';
 import { sendPasswordResetCode, sendSignupCode } from '../services/emailProvider';
@@ -144,7 +144,7 @@ authController.post('/auth/register', signupLimit, validateRequest(registerSchem
 
 // POST /auth/register/verify { pendingId, code } → creates the verified User and signs them in.
 authController.post('/auth/register/verify', verifyLimit, validateRequest(registerVerifySchema), async (req, res) => {
-	const { pendingId, code } = req.body as { pendingId: string; code: string };
+	const { pendingId, code, remember } = req.body as { pendingId: string; code: string; remember?: boolean };
 	const now = new Date();
 	// Use up an attempt before comparing, atomically, so parallel guesses can't exceed the limit.
 	const reserved = await prisma.pendingSignup.updateMany({
@@ -202,7 +202,7 @@ authController.post('/auth/register/verify', verifyLimit, validateRequest(regist
 		console.warn(`[register] Census resolution failed for user id=${user.id}; delegation deferred to reconcile`);
 	}
 
-	res.cookie('token', generateAccessToken(user), SESSION_COOKIE_OPTIONS);
+	setSession(res, user, { remember: remember === true });
 	return res.status(201).json({ userInfo: createUnsecuredInfo(user) });
 });
 
@@ -266,7 +266,7 @@ async function startPasswordReset(email: string) {
 
 // POST /auth/password/reset { email, code, newPassword } → 200 { userInfo } and a fresh session; older sessions end.
 authController.post('/auth/password/reset', resetLimit, validateRequest(passwordResetSchema), async (req, res) => {
-	const { email, code, newPassword } = req.body as { email: string; code: string; newPassword: string };
+	const { email, code, newPassword, remember } = req.body as { email: string; code: string; newPassword: string; remember?: boolean };
 	const invalid = () => res.status(400).json({ message: 'invalid_code' });
 	const now = new Date();
 	const user = await prisma.user.findFirst({
@@ -298,7 +298,7 @@ authController.post('/auth/password/reset', resetLimit, validateRequest(password
 	if (!updated) return invalid();
 	console.log(`[password] reset for user id=${updated.id}`); // id only
 
-	res.cookie('token', generateAccessToken(updated), SESSION_COOKIE_OPTIONS);
+	setSession(res, updated, { remember: remember === true });
 	return res.status(200).json({ userInfo: createUnsecuredInfo(updated) });
 });
 
@@ -324,13 +324,18 @@ authController.post('/auth/login', loginLimit, validateRequest(loginSchema), asy
 	// Every account made since code-based signup is verified; this only catches older ones.
 	if (!user.emailVerified) return res.status(403).json({ message: 'email_unverified' });
 
-	const userInfo = createUnsecuredInfo(user);
-	const token = generateAccessToken(user);
-
 	// The JWT lives ONLY in an httpOnly cookie: the browser attaches it to API
 	// calls automatically, and page scripts can never read it (XSS containment).
-	res.cookie('token', token, SESSION_COOKIE_OPTIONS);
-	return res.status(200).json({ userInfo });
+	setSession(res, user, { remember: req.body.remember === true });
+	return res.status(200).json({ userInfo: createUnsecuredInfo(user) });
+});
+
+// GET /me → 200 { userInfo } while the session is valid, else 401. The frontend checks it once on load and signs
+// out locally on a 401; authenticate also renews a "keep me signed in" cookie here.
+authController.get('/me', authenticate, (req, res) => {
+	res.set('Cache-Control', 'no-store');
+	const { id, username, emailVerified } = req.user!;
+	return res.status(200).json({ userInfo: { id, username, emailVerified } }); // createUnsecuredInfo's shape
 });
 
 /**

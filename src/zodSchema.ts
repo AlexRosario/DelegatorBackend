@@ -3,6 +3,7 @@ export const loginSchema = {
 	body: z.object({
 		username: z.string().min(3),
 		password: z.string().min(6),
+		remember: z.boolean().optional(), // "Keep me signed in"
 	}),
 };
 // Shared by registration and password reset, so the rules (and their messages) never differ.
@@ -54,12 +55,12 @@ export const memberVoteSchema = z.object({
 
 // Signup codes: pendingId is 32 hex chars (16 random bytes); the code is 6 digits.
 const pendingId = z.string().regex(/^[0-9a-f]{32}$/);
-export const registerVerifySchema = { body: z.object({ pendingId, code: z.string().regex(/^\d{6}$/) }) };
+export const registerVerifySchema = { body: z.object({ pendingId, code: z.string().regex(/^\d{6}$/), remember: z.boolean().optional() }) };
 export const registerResendSchema = { body: z.object({ pendingId }) };
 
 export const passwordForgotSchema = { body: z.object({ email: z.string().email() }) };
 export const passwordResetSchema = {
-	body: z.object({ email: z.string().email(), code: z.string().regex(/^\d{6}$/), newPassword: passwordRule }),
+	body: z.object({ email: z.string().email(), code: z.string().regex(/^\d{6}$/), newPassword: passwordRule, remember: z.boolean().optional() }),
 };
 
 // Dashboard cards (prefs.router). Subject bounds match services/subjectSearch (SUBJECT_MIN/MAX).

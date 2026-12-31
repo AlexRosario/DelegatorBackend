@@ -16,6 +16,7 @@ import { getBillText } from '../services/billText';
 import { rateLimit } from '../utils/rateLimit';
 import { gzipSync } from 'zlib';
 import { subjectBillIds, normalizeSubject } from '../services/subjectSearch';
+import { normalizeText, textMatches, textSearchRanks } from '../services/textSearch';
 
 const billController = Router();
 
@@ -32,6 +33,15 @@ const NOT_RESERVED: Prisma.BillWhereInput = {
 	NOT: { title: { startsWith: 'Reserved for the', mode: 'insensitive' } },
 };
 
+/** aiChanges as stored, plus toDate for ones written before it existed (from the stored version list). */
+function withToDate(changes: Prisma.JsonValue | null, list: Prisma.JsonValue | null) {
+	if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return null;
+	const c = changes as Record<string, unknown>;
+	if (c.toDate !== undefined) return c;
+	const v = Array.isArray(list) ? (list as { version?: string; date?: string | null }[]).find((x) => x?.version === c.toVersion) : undefined;
+	return { ...c, toDate: v?.date ? String(v.date).slice(0, 10) : null };
+}
+
 /**
  * Map a stored Bill row into the congress.gov-ish shape the frontend already
  * consumes, so the app can read pre-assembled bills from our DB instead of
@@ -47,6 +57,7 @@ function serializeBill(row: BillWithSponsor) {
 		title: row.title,
 		summary: row.summary ?? 'No Summary Available',
 		aiSummary: row.aiSummary ?? null, // structured AI summary (services/aiSummary.ts), null until generated
+		aiChanges: withToDate(row.aiChanges, row.textVersionList), // "what changed in this version" (services/aiChanges), null until written
 		stage: row.stage ?? null,
 		introducedDate: row.introducedDate ?? null,
 		originChamber: row.originChamber ?? row.chamber ?? null,
@@ -76,6 +87,8 @@ function serializeBill(row: BillWithSponsor) {
  *   &sort=introduced (default; newest introduced first) | updated (latest action first)
  *   &pending=true (leave out finished bills; ignored when stage= is given)
  *   &subject=artificial intelligence (whole words, case-insensitive; titles, summaries, subjects)
+ *   &text=veterans "health care" -mental (full text incl. the bill's text, stemmed; websearch syntax;
+ *     sort=relevance is the default with it; each bill gets textMatch { snippet, marks } or null)
  */
 // The stage vocabulary deriveStage (ingestion/normalizeBill) can produce —
 // requests naming anything else are ignored rather than erroring.
@@ -182,7 +195,30 @@ billController.get('/bills', async (req, res) => {
 		where.userVotes = voted === 'exclude' ? { none: { userId: caller.id } } : { some: { userId: caller.id } };
 	}
 
+	// ?text=: full-text search (services/textSearch). Composes with every filter above.
+	const textRaw = firstQuery(req.query.text);
+	const text = textRaw === undefined ? null : normalizeText(textRaw);
+	if (textRaw !== undefined && !text) return res.status(400).json({ message: 'text must be 2–200 characters' });
+	const ranks = text ? await textSearchRanks(text, congress || undefined) : null;
+	if (ranks) where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), { id: { in: [...ranks.keys()] } }];
+	const sort = firstQuery(req.query.sort) ?? (ranks ? 'relevance' : 'introduced');
+
 	try {
+		// Relevance: rank every matching bill (ids only), then load just the page.
+		if (ranks && sort === 'relevance') {
+			const ids = (await prisma.bill.findMany({ where, select: { id: true } }))
+				.map((b) => b.id)
+				.sort((a, b) => ranks.get(b)! - ranks.get(a)! || a.localeCompare(b));
+			const page = ids.slice(skip, skip + take);
+			const [rows, matches] = await Promise.all([
+				prisma.bill.findMany({ where: { id: { in: page } }, include: BILL_INCLUDE }),
+				textMatches(text!, page),
+			]);
+			const byId = new Map(rows.map((r) => [r.id, r]));
+			const bills = page.flatMap((id) => (byId.has(id) ? [{ ...serializeBill(byId.get(id)!), textMatch: matches.get(id) ?? null }] : []));
+			return res.status(200).json({ total: ids.length, limit: take, offset: skip, bills });
+		}
+
 		const [bills, total] = await Promise.all([
 			prisma.bill.findMany({
 				where,
@@ -190,7 +226,7 @@ billController.get('/bills', async (req, res) => {
 				// order among ties — without it, offset pages overlap and the client's
 				// dedup starves the infinite scroll.
 				orderBy:
-					firstQuery(req.query.sort) === 'updated'
+					sort === 'updated'
 						? [{ latestActionDate: 'desc' }, { id: 'asc' }]
 						: [{ introducedDate: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }],
 				take,
@@ -200,7 +236,13 @@ billController.get('/bills', async (req, res) => {
 			prisma.bill.count({ where }),
 		]);
 
-		return res.status(200).json({ total, limit: take, offset: skip, bills: bills.map(serializeBill) });
+		const matches = text ? await textMatches(text, bills.map((b) => b.id)) : null;
+		return res.status(200).json({
+			total,
+			limit: take,
+			offset: skip,
+			bills: bills.map((b) => (matches ? { ...serializeBill(b), textMatch: matches.get(b.id) ?? null } : serializeBill(b))),
+		});
 	} catch (error) {
 		console.error('Error fetching bills:', errSummary(error));
 		return res.status(500).json({ message: 'Internal server error' });

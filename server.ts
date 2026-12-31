@@ -16,6 +16,8 @@ import { runDelegationReconcile } from './src/workers/reconcileDelegations';
 import { runWireSync } from './src/workers/wireSync';
 import { runWireIngest } from './src/workers/wireIngest';
 import { syncRollCallVotes } from './src/workers/syncRollCallVotes';
+import { runVersionChanges } from './src/workers/versionChanges';
+import { syncBillTexts } from './src/workers/billTexts';
 import { prefsController } from './src/router/prefs.router';
 import { backfillBillEvents } from './src/workers/backfillBillEvents';
 import { congressStart } from './src/services/congress';
@@ -123,6 +125,18 @@ cron.schedule(
 			console.log('[cron] daily bill ingest complete', billResult);
 		} catch (err) {
 			console.error('[cron] daily bill ingest failed', errSummary(err));
+		}
+		// After the bill ingest, which queues bills whose text version changed. Spends money: capped at $1 a run.
+		try {
+			console.log('[cron] version changes complete', (await runVersionChanges({ maxDollars: 1 })).message);
+		} catch (err) {
+			console.error('[cron] version changes failed', errSummary(err));
+		}
+		// Current text of bills with recent actions (BillText), then stale full-text search documents.
+		try {
+			console.log('[cron] bill text complete', (await syncBillTexts()).message);
+		} catch (err) {
+			console.error('[cron] bill text failed', errSummary(err));
 		}
 		try {
 			const memberResult = await runDailyMemberIngest();

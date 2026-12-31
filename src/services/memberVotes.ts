@@ -38,10 +38,21 @@ export async function memberVotesFromRollCalls(opts: { since?: Date } = {}) {
 		if (!cur || rc.date > cur.date || (+rc.date === +cur.date && rc.rollNumber > cur.rollNumber)) latest.set(key, rc);
 	}
 
+	// A member who switched chambers mid-Congress can vote on one bill in both. MemberVote holds one row per
+	// member and bill, so their LATEST final vote wins; otherwise each chamber's write would replace the other's.
+	const ordered = [...latest.values()].sort((a, b) => +a.date - +b.date || a.rollNumber - b.rollNumber);
+	const votesByRc = new Map<number, { bioguideId: string; vote: string }[]>();
+	const winner = new Map<string, number>(); // "billId|bioguideId" -> rollCallId of their latest final vote
+	for (const rc of ordered) {
+		const votes = await prisma.rollCallVote.findMany({ where: { rollCallId: rc.id }, select: { bioguideId: true, vote: true } });
+		votesByRc.set(rc.id, votes);
+		for (const v of votes) winner.set(`${rc.billId}|${v.bioguideId}`, rc.id);
+	}
+
 	let written = 0;
 	let bills = 0;
-	for (const rc of latest.values()) {
-		const votes = await prisma.rollCallVote.findMany({ where: { rollCallId: rc.id }, select: { bioguideId: true, vote: true } });
+	for (const rc of ordered) {
+		const votes = votesByRc.get(rc.id)!.filter((v) => winner.get(`${rc.billId}|${v.bioguideId}`) === rc.id);
 		const done = await prisma.memberVote.count({ where: { billId: rc.billId, rollCallId: rc.id } });
 		if (!votes.length || done === votes.length) continue;
 		const ids = votes.map((v) => v.bioguideId);

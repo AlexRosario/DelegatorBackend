@@ -33,7 +33,7 @@ export class AiSummaryError extends Error {
 
 let _anthropic: Anthropic | null = null;
 // Lazy so a missing ANTHROPIC_API_KEY doesn't crash the server at boot.
-function client() {
+export function client() {
 	if (!_anthropic) _anthropic = new Anthropic();
 	return _anthropic;
 }
@@ -72,7 +72,7 @@ export { parseTextVersionUrl, fetchBillText } from './billText';
 
 // ---------- validation ----------
 
-const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
+export const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
 // Mask common abbreviations so "U.S." / "Sec." don't count as sentence ends.
 const sentences = (s: string) =>
 	(s.replace(/\b(U\.S\.C?|U\.S|Sec|No|Mr|Ms|Mrs|Dr|St|Jr|Inc|e\.g|i\.e|etc)\./g, '$1').match(/[.!?](\s|$)/g) || []).length;
@@ -93,7 +93,7 @@ export function violations(o: Body): string[] {
 
 // ---------- generation ----------
 
-function costOf(usage: Anthropic.Usage, inputTokens: number) {
+export function costOf(usage: Anthropic.Usage, inputTokens: number) {
 	const long = inputTokens > PRICE.longAbove;
 	return (usage.input_tokens * (long ? PRICE.inLong : PRICE.inBase) + usage.output_tokens * (long ? PRICE.outLong : PRICE.outBase)) / 1e6;
 }
